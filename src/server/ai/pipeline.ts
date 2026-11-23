@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, ne } from "drizzle-orm";
+import { asc, desc, eq, gt, ne } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
@@ -537,7 +537,9 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         .select({ id: schema.message.id })
         .from(schema.message)
         .where(
-          and(
+          scoped(
+            schema.message.organizationId,
+            organizationId,
             eq(schema.message.conversationId, conversationId),
             eq(schema.message.direction, "in"),
             gt(schema.message.createdAt, lastInbound.createdAt),
