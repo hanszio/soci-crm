@@ -24,14 +24,14 @@ Asignación según `PLAN.md § 0.1`: Opus para lo que toca el turno, Sonnet para
 - [x] T10 Interfaz de la ficha: marca de baja, «Volver a permitir mensajes», «Descargar sus datos», «Borrar sus datos» con confirmación · **Codex**
 - [x] T11 Ajustes del agente: modo del guard, dominios permitidos, largo máximo · **Codex**
 - [x] T12 `scripts/guard-eval.ts` + comando `pnpm guard:eval` + fixtures en `tests/fixtures/guard-eval/` · **Codex**
-- [ ] T13 Mocks: `ai-mock` con respuestas que disparan cada regla (promesa, monto, fuga, enlace) · **Codex**
-- [ ] T14 E2E del tramo A en `scripts/e2e-selftest.mjs` + `tests/e2e/us-reglas.md` · **Codex** · secuencial
+- [x] T13 Mocks: `ai-mock` con respuestas que disparan cada regla (promesa, monto, fuga, enlace) · **Codex**
+- [x] T14 E2E del tramo A en `scripts/e2e-selftest.mjs` + `tests/e2e/us-reglas.md` · **Codex** · secuencial
 - [x] T15 `THIRD_PARTY_NOTICES.md` con el aviso MIT del origen · **QA**
 
 ## Tramo B — Turno fresco
 
 - [x] T16 Comprobación de mensaje nuevo antes de actuar, tope de 2 descartes, reprogramación inmediata, `guard_event(stale)` · **Opus** · va en el mismo PR que T08 para tocar `pipeline.ts` una sola vez
-- [ ] T17 Test de carrera (mensaje durante la redacción) + escenario E2E · **Codex**
+- [x] T17 Test de carrera (mensaje durante la redacción) + escenario E2E · **Codex**
 
 ## Tramo C — Notas de voz
 
