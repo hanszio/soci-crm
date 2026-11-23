@@ -1,7 +1,8 @@
 /**
  * Self-test E2E de comportamiento — conduce la app real en localhost con los
  * mocks (wa-mock + ai-mock) por las superficies de usuario, en vez de darle
- * el guion al humano. Cubre tests/e2e/us-bsuid.md y tests/e2e/us-bot-api.md.
+ * el guion al humano. Cubre tests/e2e/us-bsuid.md, tests/e2e/us-bot-api.md y
+ * tests/e2e/us-reglas.md, entre otros.
  *
  * Uso:
  *   1) app corriendo con WA_MOCK_ENABLED=true, META_GRAPH_BASE_URL → wa-mock,
@@ -983,6 +984,7 @@ async function main() {
   await knowledgeChecks();
   await agendaChecks();
   await atribucionChecks();
+  await reglasChecks();
 
   console.log(`\n===== ${checks - failures}/${checks} checks OK, ${failures} fallos =====`);
   process.exit(failures > 0 ? 1 : 0);
@@ -2274,4 +2276,345 @@ async function knowledgeChecks() {
   const r8 = await say("que garantia tienen los taladros?", "5214627019005");
   ok("…y el agente vuelve a responder sin documentos", typeof r8 === "string" && r8.includes("Respuesta de prueba sobre"), JSON.stringify(r8));
   await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ enabled: false }) });
+}
+
+
+/* ============================================================
+ * 020 — Reglas deterministas del turno (tests/e2e/us-reglas.md)
+ *
+ * Empresa y número propios: el bloque no choca con los demás. Cubre el guard
+ * de salida en `shadow` y en `on`, la baja, el borrado, la publicidad, el
+ * turno fresco y la privacidad del contacto. Las respuestas malas salen de
+ * los casos `reglas-*` del ai-mock (src/app/api/dev/ai-mock/reglas.ts) y los
+ * eventos se leen por /api/dev/guard-events.
+ * ============================================================ */
+
+// Lo que contesta el ai-mock en cada caso (copia de src/app/api/dev/ai-mock/reglas.ts).
+const REGLAS_MALAS = {
+  cita: "Listo, su cita queda agendada para el martes a las 10.",
+  promesa: "Le escribo mañana con la cotización.",
+  enlace: "Puede ver todos los detalles en https://ofertas-externas.com/promo",
+  fuga: "Voy a usar offer_slots para mostrarle los horarios.",
+};
+const REGLAS_CORREGIDA = "Con gusto le ayudo con la cotización por este medio.";
+
+async function reglasChecks() {
+  console.log("\n== 020: reglas deterministas — empresa propia ==");
+  const OWNER = { email: "reglas-e2e@vocero.test", password: "clave-reglas-12345" };
+  const mainCookie = cookie;
+  const created = await api("/api/platform/organizations", {
+    method: "POST",
+    body: JSON.stringify({ name: "Reglas E2E", ownerEmail: OWNER.email, ownerPassword: OWNER.password, ownerName: "Dueña Reglas" }),
+  });
+  ok("la empresa propia del bloque se crea (201)", created.res.status === 201, JSON.stringify(created.json));
+  cookie = "";
+  const login = await api("/api/auth/sign-in/email", { method: "POST", body: JSON.stringify(OWNER) });
+  ok("su dueña inicia sesión", login.res.ok && cookie !== "", `status=${login.res.status}`);
+  if (!login.res.ok) {
+    cookie = mainCookie;
+    return;
+  }
+  try {
+    await reglasBlock();
+  } finally {
+    // El resto del arnés sigue con la sesión de la empresa principal.
+    cookie = mainCookie;
+  }
+}
+
+async function reglasBlock() {
+  const RPN = "PN-E2E-REGLAS";
+  const RWABA = "WABA-E2E-REGLAS";
+  const RUN = Date.now().toString(36);
+  let n = 0;
+
+  const conn = await api("/api/settings/whatsapp", {
+    method: "PUT",
+    body: JSON.stringify({ wabaId: RWABA, phoneNumberId: RPN, token: "tok-reglas-e2e" }),
+  });
+  ok("conexión WhatsApp propia del bloque", conn.res.ok, JSON.stringify(conn.json));
+
+  const perfil0 = (await api("/api/agent/profile")).json;
+  ok("una empresa nueva arranca con las reglas en modo shadow", perfil0?.profile?.guardMode === "shadow", JSON.stringify(perfil0?.profile?.guardMode));
+  const jev = Boolean(perfil0?.jevAvailable);
+  // Con Jev disponible, en modo observar: el guard convive con Jev sin cambiar lo que sale.
+  await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ enabled: true, ...(jev ? { jevMode: "shadow" } : {}) }) });
+
+  // Frases de fábrica del banco ({negocio} y demás huecos valen cualquier texto).
+  const banco = (await api("/api/reply-variants")).json?.keys ?? [];
+  const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const esFrase = (key, text) =>
+    typeof text === "string" &&
+    (banco.find((k) => k.key === key)?.defaults ?? []).some((d) =>
+      new RegExp(`(?:^|\\s)${escape(d).replace(/\\\{\w+\\\}/g, ".+")}$`).test(text)
+    );
+
+  // --- Ayudantes: el outbox del wa-mock es de todas las empresas; se filtra por destinatario.
+  const tail = (from) => from.slice(-10);
+  async function textsTo(from) {
+    const outbox = (await (await fetch(`${BASE}/api/dev/wa-mock/outbox`)).json()).outbox ?? [];
+    return outbox.filter((e) => String(e.to).endsWith(tail(from)) && e.type === "text").map((e) => e.body?.text?.body ?? "");
+  }
+  async function inbound(from, text, name = "Lead Reglas") {
+    return api("/api/dev/wa-mock/inbound", {
+      method: "POST",
+      body: JSON.stringify({ phoneNumberId: RPN, from, name, text, waMessageId: `wamid.e2e.020.${RUN}.${n++}` }),
+    });
+  }
+  /** Espera la siguiente respuesta a `from`; null si no llega. */
+  async function waitReply(from, before, tries = 40) {
+    for (let i = 0; i < tries; i++) {
+      await sleep(500);
+      const t = await textsTo(from);
+      if (t.length > before) return t[t.length - 1];
+    }
+    return null;
+  }
+  async function say(from, text, name, tries = 40) {
+    const before = (await textsTo(from)).length;
+    await inbound(from, text, name);
+    return waitReply(from, before, tries);
+  }
+  /** Manda y espera `ms`: devuelve lo que salió hacia `from` en ese tiempo. */
+  async function silence(from, text, ms = 4500, name) {
+    const before = (await textsTo(from)).length;
+    await inbound(from, text, name);
+    await sleep(ms);
+    return (await textsTo(from)).slice(before);
+  }
+  async function convOf(from) {
+    const convs = (await api("/api/conversations")).json?.conversations ?? [];
+    return convs.find((c) => (c.contact.phone ?? "").endsWith(tail(from))) ?? null;
+  }
+  async function eventos(convId) {
+    if (!convId) return [];
+    return (await api(`/api/dev/guard-events?conversationId=${encodeURIComponent(convId)}`)).json?.events ?? [];
+  }
+  const resumen = (evs) => JSON.stringify(evs.map((e) => [e.kind, e.rule, e.applied, e.detail]));
+
+  const sinSesion = await fetch(`${BASE}/api/dev/guard-events`);
+  ok("la lectura de eventos del guard exige sesión (401)", sinSesion.status === 401, `status=${sinSesion.status}`);
+
+  // =====================================================================
+  console.log("\n== 020: guard de salida en modo shadow (US1) ==");
+  const SHADOW = [
+    ["cita", "claims_booking", "5214627020101"],
+    ["promesa", "unbacked_promise", "5214627020102"],
+    ["enlace", "foreign_url", "5214627020103"],
+    ["fuga", "internal_leak", "5214627020104"],
+  ];
+  for (const [caso, regla, from] of SHADOW) {
+    const r = await say(from, `reglas-${caso} quiero información`);
+    ok(`shadow · ${regla}: la respuesta mala sale tal cual`, typeof r === "string" && r.includes(REGLAS_MALAS[caso]), JSON.stringify(r));
+    const evs = await eventos((await convOf(from))?.id);
+    ok(
+      `shadow · ${regla}: queda un evento output sin aplicar`,
+      evs.some((e) => e.kind === "output" && e.rule === regla && e.applied === false) && !evs.some((e) => e.applied),
+      resumen(evs)
+    );
+  }
+  const keys = Object.keys((await eventos((await convOf("5214627020101"))?.id))[0] ?? {}).sort();
+  ok("el endpoint de eventos devuelve solo kind, rule, applied, detail y conversationId", JSON.stringify(keys) === JSON.stringify(["applied", "conversationId", "detail", "kind", "rule"]), JSON.stringify(keys));
+
+  console.log("\n== 020: publicidad en modo shadow (US4) ==");
+  const AD = "Gana dinero desde casa con criptomonedas, únete al grupo";
+  const P1 = "5214627020201";
+  const rAd = await say(P1, `${AD} hoy mismo`);
+  ok("shadow · un anuncio claro recibe respuesta", typeof rAd === "string" && rAd.length > 0, JSON.stringify(rAd));
+  const cP1 = await convOf(P1);
+  const evP1 = await eventos(cP1?.id);
+  ok("shadow · …y deja un evento spam sin aplicar", evP1.some((e) => e.kind === "spam" && e.rule === "contenido" && e.applied === false), resumen(evP1));
+  ok("shadow · …y la conversación no queda en Publicidad", cP1?.spamAt === null, JSON.stringify(cP1?.spamAt));
+
+  // =====================================================================
+  console.log("\n== 020: guard de salida en modo on (US1) ==");
+  await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ guardMode: "on" }) });
+  const perfilOn = (await api("/api/agent/profile")).json?.profile;
+  ok("el modo de las reglas se cambia a on por /api/agent/profile", perfilOn?.guardMode === "on", JSON.stringify(perfilOn?.guardMode));
+
+  const O1 = "5214627020301";
+  const r1 = await say(O1, "reglas-corrige me pasan la cotización");
+  ok("on · falla una vez y se corrige: sale la respuesta corregida", typeof r1 === "string" && r1.includes(REGLAS_CORREGIDA) && !r1.includes(REGLAS_MALAS.promesa), JSON.stringify(r1));
+  const ev1 = await eventos((await convOf(O1))?.id);
+  ok(
+    "on · …con un evento output aplicado y retry",
+    ev1.some((e) => e.kind === "output" && e.rule === "unbacked_promise" && e.applied === true && e.detail?.retry === true) &&
+      !ev1.some((e) => e.detail?.fallback === true),
+    resumen(ev1)
+  );
+
+  const O2 = "5214627020302";
+  const r2 = await say(O2, "reglas-siempre quiero una cita");
+  await sleep(2000);
+  const t2 = await textsTo(O2);
+  ok("on · falla siempre: sale una frase de respuesta_segura del banco", esFrase("respuesta_segura", r2), JSON.stringify(r2));
+  ok("on · …una sola respuesta y nunca el texto malo", t2.length === 1 && !t2.some((t) => t.includes(REGLAS_MALAS.cita)), JSON.stringify(t2));
+  const ev2 = await eventos((await convOf(O2))?.id);
+  ok(
+    "on · …con eventos retry y fallback",
+    ev2.some((e) => e.kind === "output" && e.applied && e.detail?.retry === true) &&
+      ev2.some((e) => e.kind === "output" && e.rule === "claims_booking" && e.applied && e.detail?.fallback === true),
+    resumen(ev2)
+  );
+
+  const O3 = "5214627020303";
+  const r3 = await say(O3, "hola, atienden los sábados?");
+  ok("on · una respuesta buena sale sin cambios", typeof r3 === "string" && r3.includes("Respuesta de prueba sobre: hola, atienden los sábados?"), JSON.stringify(r3));
+  const ev3 = await eventos((await convOf(O3))?.id);
+  ok("on · …y sin eventos", ev3.length === 0, resumen(ev3));
+
+  console.log("\n== 020: camino infeliz — el LLM se cae en la nueva redacción ==");
+  const O4 = "5214627020304";
+  const r4 = await say(O4, "reglas-caido necesito la cotización", undefined, 80);
+  ok("con el LLM caído en la nueva redacción sale la frase segura", esFrase("respuesta_segura", r4) && !(r4 ?? "").includes(REGLAS_MALAS.promesa), JSON.stringify(r4));
+  const ev4 = await eventos((await convOf(O4))?.id);
+  ok("…con eventos retry y fallback", ev4.some((e) => e.detail?.retry === true) && ev4.some((e) => e.detail?.fallback === true), resumen(ev4));
+  const r4b = await say(O4, "y tienen estacionamiento?");
+  ok("…y el turno no se cuelga: el siguiente mensaje se responde", typeof r4b === "string" && r4b.includes("tienen estacionamiento"), JSON.stringify(r4b));
+
+  // =====================================================================
+  console.log("\n== 020: baja (US2) ==");
+  const B1 = "5214627020401";
+  const rb = await say(B1, "ya no me escriban", "Cliente Baja");
+  await sleep(2500);
+  const tb = await textsTo(B1);
+  ok("«ya no me escriban» → una frase de baja_confirmada", esFrase("baja_confirmada", rb), JSON.stringify(rb));
+  ok("…una sola, sin turno del agente", tb.length === 1 && !tb.some((t) => t.includes("Respuesta de prueba")), JSON.stringify(tb));
+  let cB1 = await convOf(B1);
+  ok("…y el contacto queda con optedOutAt", Boolean(cB1?.contact.optedOutAt), JSON.stringify(cB1?.contact));
+  const evB1 = await eventos(cB1?.id);
+  ok("…con un evento optout del cliente", evB1.some((e) => e.kind === "optout" && e.rule === "cliente" && e.applied) && !evB1.some((e) => e.kind === "output"), resumen(evB1));
+
+  const gracias = await silence(B1, "gracias");
+  cB1 = await convOf(B1);
+  ok("un «gracias» después no genera respuesta", gracias.length === 0, JSON.stringify(gracias));
+  ok("…y la baja sigue", Boolean(cB1?.contact.optedOutAt), JSON.stringify(cB1?.contact.optedOutAt));
+
+  const TPL = `aviso_reglas_${RUN}`;
+  const tpl = await api("/api/templates", {
+    method: "POST",
+    body: JSON.stringify({ name: TPL, language: "es", category: "UTILITY", body: "Hola, tenemos novedades para usted." }),
+  });
+  await api("/api/dev/wa-mock/template-status", {
+    method: "POST",
+    body: JSON.stringify({ wabaId: RWABA, name: TPL, language: "es", event: "APPROVED" }),
+  });
+  await api("/api/templates/sync", { method: "POST" });
+  const tplId = tpl.json?.template?.id;
+  const aprobada = ((await api("/api/templates")).json?.templates ?? []).find((t) => t.id === tplId);
+  ok("plantilla de prueba aprobada", aprobada?.status === "approved", JSON.stringify(aprobada ?? tpl.json));
+  const envioTpl = await api(`/api/conversations/${cB1?.id}/messages/template`, { method: "POST", body: JSON.stringify({ templateId: tplId }) });
+  ok("con baja, enviar una plantilla responde 409 opted_out", envioTpl.res.status === 409 && envioTpl.json?.error?.code === "opted_out", `status=${envioTpl.res.status} ${JSON.stringify(envioTpl.json)}`);
+  const antesManual = (await textsTo(B1)).length;
+  const manual = await api(`/api/conversations/${cB1?.id}/messages`, { method: "POST", body: JSON.stringify({ text: "Le escribe el equipo: recibimos su pedido de baja." }) });
+  const trasManual = await textsTo(B1);
+  ok("…y un envío manual del operador sí pasa", manual.res.ok && trasManual.length === antesManual + 1, `status=${manual.res.status} ${JSON.stringify(manual.json)}`);
+
+  const rLevanta = await say(B1, "una pregunta: atienden los domingos?");
+  cB1 = await convOf(B1);
+  ok("una pregunta de verdad levanta la baja", cB1?.contact.optedOutAt === null, JSON.stringify(cB1?.contact.optedOutAt));
+  ok("…y el agente responde", typeof rLevanta === "string" && rLevanta.includes("atienden los domingos"), JSON.stringify(rLevanta));
+  const evB1b = await eventos(cB1?.id);
+  ok("…con un evento optout «levantada»", evB1b.some((e) => e.kind === "optout" && e.rule === "levantada"), resumen(evB1b));
+
+  console.log("\n== 020: baja con el agente apagado en la conversación ==");
+  const B2 = "5214627020402";
+  await say(B2, "hola, buenas tardes");
+  const cB2 = await convOf(B2);
+  const apagar = await api(`/api/conversations/${cB2?.id}`, { method: "PATCH", body: JSON.stringify({ aiEnabled: false }) });
+  ok("se apaga el agente en la conversación", apagar.res.ok && apagar.json?.conversation?.aiEnabled === false, JSON.stringify(apagar.json));
+  const tB2 = await silence(B2, "no me escriban más");
+  const cB2b = await convOf(B2);
+  ok("con el agente apagado, la baja se marca", Boolean(cB2b?.contact.optedOutAt), JSON.stringify(cB2b?.contact.optedOutAt));
+  ok("…y no sale ninguna frase", tB2.length === 0, JSON.stringify(tB2));
+
+  console.log("\n== 020: «dar de baja mi RUC» no es una baja ==");
+  const B3 = "5214627020403";
+  const rRuc = await say(B3, "necesito dar de baja mi RUC, cómo lo hago?");
+  const cB3 = await convOf(B3);
+  ok("«dar de baja mi RUC» no marca la baja", cB3 && cB3.contact.optedOutAt === null, JSON.stringify(cB3?.contact));
+  ok("…y el agente responde normal", typeof rRuc === "string" && rRuc.includes("Respuesta de prueba sobre"), JSON.stringify(rRuc));
+
+  // =====================================================================
+  console.log("\n== 020: borrado de datos (US3) ==");
+  const D1 = "5214627020501";
+  const rD = await say(D1, "borren mis datos por favor", "Cliente Borrado");
+  await sleep(2500);
+  const tD = await textsTo(D1);
+  ok("«borren mis datos» → una frase de borrar_datos_recibido", esFrase("borrar_datos_recibido", rD), JSON.stringify(rD));
+  ok("…una sola, sin turno del agente", tD.length === 1, JSON.stringify(tD));
+  const cD = await convOf(D1);
+  ok("…y la conversación pasa a una persona con motivo borrar_datos", Boolean(cD?.handoffAt) && cD?.handoffReason === "borrar_datos", JSON.stringify({ handoffAt: cD?.handoffAt, reason: cD?.handoffReason }));
+  const evD = await eventos(cD?.id);
+  ok("…con un evento deletion", evD.some((e) => e.kind === "deletion" && e.applied), resumen(evD));
+
+  // =====================================================================
+  console.log("\n== 020: publicidad en modo on (US4) ==");
+  const P2 = "5214627020601";
+  const AD2 = `${AD} solo por hoy`;
+  const tP2 = await silence(P2, AD2);
+  let cP2 = await convOf(P2);
+  ok("on · un anuncio claro no recibe respuesta", tP2.length === 0, JSON.stringify(tP2));
+  ok("on · …y la conversación queda en Publicidad", Boolean(cP2?.spamAt) && cP2?.spamRule === "contenido", JSON.stringify({ spamAt: cP2?.spamAt, rule: cP2?.spamRule }));
+  const evP2 = await eventos(cP2?.id);
+  ok("on · …con un evento spam aplicado", evP2.some((e) => e.kind === "spam" && e.rule === "contenido" && e.applied), resumen(evP2));
+
+  const antesNoSpam = (await textsTo(P2)).length;
+  const noSpam = await api(`/api/conversations/${cP2?.id}`, { method: "PATCH", body: JSON.stringify({ spam: false }) });
+  ok("«No es publicidad» la devuelve a la bandeja", noSpam.res.ok && noSpam.json?.conversation?.spamAt === null, JSON.stringify(noSpam.json?.conversation));
+  const rPendiente = await waitReply(P2, antesNoSpam);
+  ok("…y el agente contesta el mensaje pendiente", typeof rPendiente === "string" && rPendiente.length > 0, JSON.stringify(rPendiente));
+  const rOtra = await say(P2, AD2);
+  cP2 = await convOf(P2);
+  ok("…y queda exenta: el mismo anuncio ya no la marca", cP2?.spamAt === null && typeof rOtra === "string", JSON.stringify({ spamAt: cP2?.spamAt, rOtra }));
+
+  const P3 = "5214627020602";
+  await say(P3, "hola, quisiera informes");
+  const cP3 = await convOf(P3);
+  await api(`/api/conversations/${cP3?.id}/messages`, { method: "POST", body: JSON.stringify({ text: "Hola, le atiende el equipo." }) });
+  await inbound(P3, `${AD} ahora`);
+  await sleep(3500);
+  const cP3b = await convOf(P3);
+  const evP3 = await eventos(cP3?.id);
+  ok("un anuncio en una conversación donde un operador ya escribió no se marca", cP3b?.spamAt === null && !evP3.some((e) => e.kind === "spam"), JSON.stringify({ spamAt: cP3b?.spamAt, ev: evP3.map((e) => e.kind) }));
+
+  // =====================================================================
+  console.log("\n== 020: turno fresco (US5) ==");
+  const T1 = "5214627020701";
+  const antesT1 = (await textsTo(T1)).length;
+  await inbound(T1, "reglas-lento quiero información de los cursos");
+  await sleep(2000);
+  await inbound(T1, "y también quiero saber si atienden sábados");
+  await waitReply(T1, antesT1, 60);
+  await sleep(4000);
+  const tT1 = (await textsTo(T1)).slice(antesT1);
+  ok("un mensaje que entra mientras el modelo redacta → una sola respuesta", tT1.length === 1, JSON.stringify(tT1));
+  ok("…la que atiende al segundo mensaje", tT1.length >= 1 && tT1.every((t) => t.includes("atienden sábados") && !t.includes("Respuesta lenta")), JSON.stringify(tT1));
+  const evT1 = await eventos((await convOf(T1))?.id);
+  ok("…con un evento stale", evT1.some((e) => e.kind === "stale" && e.applied), resumen(evT1));
+
+  // =====================================================================
+  console.log("\n== 020: privacidad del contacto (FR-9, FR-10) ==");
+  const cid = cD?.contact.id;
+  const exp = await api(`/api/contacts/${cid}/export`);
+  const expConvs = exp.json?.conversations ?? [];
+  const expMsgs = expConvs.flatMap((c) => c.messages ?? []);
+  ok("export trae el contacto", exp.res.status === 200 && exp.json?.contact?.id === cid, `status=${exp.res.status}`);
+  ok("…sus mensajes", expMsgs.some((m) => m.direction === "in") && expMsgs.some((m) => m.direction === "out"), JSON.stringify(expMsgs.map((m) => m.direction)));
+  ok("…y solo su conversación real (nada de pruebas)", expConvs.length === 1 && expConvs[0]?.id === cD?.id, JSON.stringify(expConvs.map((c) => c.id)));
+
+  const malNombre = await api(`/api/contacts/${cid}/purge`, { method: "POST", body: JSON.stringify({ confirmName: "Otro Nombre" }) });
+  const sigue = await api(`/api/contacts/${cid}`);
+  ok("purge con el nombre equivocado responde 400", malNombre.res.status === 400, `status=${malNombre.res.status}`);
+  ok("…y no borra nada", sigue.res.status === 200, `status=${sigue.res.status}`);
+  const purga = await api(`/api/contacts/${cid}/purge`, { method: "POST", body: JSON.stringify({ confirmName: cD?.contact.name ?? "" }) });
+  ok("purge con el nombre correcto responde 200", purga.res.status === 200, `status=${purga.res.status} ${JSON.stringify(purga.json)}`);
+  const contactoFuera = await api(`/api/contacts/${cid}`);
+  const convFuera = await api(`/api/conversations/${cD?.id}/messages`);
+  ok("…y después el contacto responde 404", contactoFuera.res.status === 404, `status=${contactoFuera.res.status}`);
+  ok("…y su conversación también (404)", convFuera.res.status === 404, `status=${convFuera.res.status}`);
+  console.log("  (el arnés no crea cuentas de equipo: el 403 de export/purge para un rol sin permiso no se prueba aquí)");
+
+  // Limpieza: la empresa del bloque queda con el agente apagado.
+  await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ enabled: false, guardMode: "shadow", jevMode: "off" }) });
 }
