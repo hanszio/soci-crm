@@ -34,6 +34,7 @@ export const REPLY_KEYS = [
   "pie_archivo",
   "pasar_a_asesor",
   "espera",
+  "confirmar_dato",
 ] as const;
 export type ReplyKey = (typeof REPLY_KEYS)[number];
 
@@ -56,6 +57,7 @@ export const REPLY_KEY_META: Record<ReplyKey, { label: string; hint: string; gro
   pie_archivo: { group: "Otros", label: "Acompañar un archivo", hint: "Texto que va con el PDF o la imagen." },
   pasar_a_asesor: { group: "Otros", label: "Pasar a una persona", hint: "Antes de dejar la conversación al equipo." },
   espera: { group: "Otros", label: "Pedir un momento", hint: "Cuando algo falla y el equipo va a responder." },
+  confirmar_dato: { group: "Otros", label: "Confirmar un dato", hint: "Cuando la respuesta redactada traía un dato que no está en el conocimiento." },
 };
 
 const USTED: Record<ReplyKey, string[]> = {
@@ -124,6 +126,11 @@ const USTED: Record<ReplyKey, string[]> = {
     "Le comunico con el equipo, en breve le escriben.",
   ],
   espera: ["Deme unos minutos y le confirmo por aquí.", "Permítame un momento, ya le respondo.", "Lo reviso y le escribo enseguida."],
+  confirmar_dato: [
+    "Ese dato prefiero confirmarlo con el equipo para no darle información equivocada. Le escribo por aquí.",
+    "Déjeme confirmarlo con el equipo y le respondo por este medio.",
+    "No quiero darle un dato equivocado: lo consulto con el equipo y le aviso.",
+  ],
 };
 
 const TU: Record<ReplyKey, string[]> = {
@@ -177,6 +184,11 @@ const TU: Record<ReplyKey, string[]> = {
     "Te comunico con el equipo, en breve te escriben.",
   ],
   espera: ["Dame unos minutos y te confirmo por aquí.", "Dame un momento, ya te respondo.", "Lo reviso y te escribo enseguida."],
+  confirmar_dato: [
+    "Ese dato prefiero confirmarlo con el equipo para no darte información equivocada. Te escribo por aquí.",
+    "Déjame confirmarlo con el equipo y te respondo por aquí.",
+    "No quiero darte un dato equivocado: lo consulto con el equipo y te aviso.",
+  ],
 };
 
 export function defaultVariants(formality: Formality): Record<ReplyKey, string[]> {

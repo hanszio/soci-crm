@@ -1,5 +1,5 @@
 import { readMediaFile } from "@/server/whatsapp/media";
-import { getBrandingContext } from "@/server/branding";
+import { getViewerBrandingContext } from "@/server/branding";
 import { DEFAULT_BRANDING } from "@/lib/branding";
 import { FAVICON_ASSET, generatedFaviconSvg } from "@/lib/favicon";
 
@@ -22,20 +22,23 @@ function cabeceras(mime: string, cacheable: boolean): HeadersInit {
     // fuerte. Sin ese sufijo —alguien pidiendo la ruta pelada— no.
     "cache-control": cacheable
       ? "public, max-age=31536000, immutable"
-      : "public, max-age=60",
+      : "private, max-age=60",
   };
 }
 
 /**
- * El icono de la pestaña. **Ruta pública**: el login también tiene pestaña, y
- * ahí todavía no hay sesión. Es la misma decisión que ya toma el GET de la
+ * El icono de la pestaña (y el del menú). **Ruta pública**: el login también
+ * tiene pestaña, y ahí todavía no hay sesión. Es la misma decisión que ya toma el GET de la
  * marca — en una instancia de un solo negocio, su nombre y su logo no son un
  * secreto.
  */
 export async function GET(req: Request) {
   const cacheable = new URL(req.url).searchParams.has("v");
 
-  const ctx = await getBrandingContext().catch(() => null);
+  // Con sesión, el icono de la empresa de quien mira; sin sesión, el de la
+  // instancia. La URL con `?v=` es distinta por marca, así que cachear fuerte
+  // sigue siendo seguro con varias empresas.
+  const ctx = await getViewerBrandingContext().catch(() => null);
   const branding = ctx?.branding ?? DEFAULT_BRANDING;
 
   if (ctx?.organizationId && branding.favicon) {

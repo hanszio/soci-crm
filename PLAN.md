@@ -397,6 +397,16 @@ Contratos:
 
 ## Fase 4 — Conocimiento documental / RAG (5 días)
 
+> **Estado (2026-11-04): primera entrega hecha en `specs/019-conocimiento-rag/`**
+> (rama `task/T4-rag-jev`, migración 0020). Lo entregado se aparta de los
+> contratos de abajo en tres puntos, con su porqué en `specs/019…/plan.md`:
+> (1) fuentes `text` y `url` (sitio completo con rastreador y guarda SSRF);
+> PDF e imagen como fuente siguen pendientes; (2) el índice es BM25 en memoria
+> por organización con embeddings opcionales en `real[]` fusionados por rango,
+> no `vector(1536)` + HNSW: funciona en cualquier Postgres y sin proveedor de
+> embeddings; (3) Jev juzga cada fragmento antes del LLM y verifica la
+> respuesta redactada. Medición en `pnpm rag:eval`.
+
 Contratos:
 
 - `knowledge_source(id, organization_id, kind pdf|image|url|text, title, storage_path, url, sha256, bytes, pages, status pending|indexing|indexed|failed, error, refreshed_at, created_at, updated_at)`.

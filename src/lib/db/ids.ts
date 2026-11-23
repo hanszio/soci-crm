@@ -39,6 +39,9 @@ const prefixes = {
   // 018 — Jev y banco de respuestas
   replyVariant: "rv",
   turnDecision: "td",
+  // 019 — conocimiento documental
+  knowledgeSource: "ks",
+  knowledgeChunk: "kc",
 } as const;
 
 export type IdKind = keyof typeof prefixes;

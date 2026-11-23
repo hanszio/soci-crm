@@ -21,7 +21,13 @@ import {
   type AgentActionType,
 } from "@/server/ai/actions";
 import { matchesHandoffIntent } from "@/server/ai/handoff";
-import { buildAgentSystemPrompt } from "@/server/ai/prompts";
+import { buildAgentSystemPrompt, renderKb } from "@/server/ai/prompts";
+import { renderCatalog, renderCatalogContent } from "@/server/catalog/prompt";
+import { rankFichas } from "@/server/knowledge/fichas";
+import { gradePassages, MAX_EVIDENCE, MAX_GRADED, selectEvidence, summarizeGrades } from "@/server/knowledge/grade";
+import { buildRetrievalQuery, retrieve, type Passage } from "@/server/knowledge/retrieve";
+import { VERIFY_APPLIES, verifyReply } from "@/server/knowledge/verify";
+import { MAX_FICHAS } from "@/server/jev/questions";
 import { agendaEnabled } from "@/server/agenda/flag";
 import { bookSlot, offerSlots } from "@/server/agenda/agent";
 import { getOffers } from "@/server/agenda/offers";
@@ -230,30 +236,17 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       console.warn(`[agente] no pude leer la oferta vigente: ${err}`);
     }
   }
-  const messages: ChatMessage[] = [
-    {
-      role: "system",
-      content: buildAgentSystemPrompt({
-        profile,
-        kb,
-        stages,
-        agenda,
-        offers,
-        now,
-        modalities,
-        address,
-        firstTurn,
-        greeting,
-        catalog,
-      }),
-    },
-    ...history
-      .filter((m) => m.text)
-      .map((m) => ({
-        role: m.direction === "in" ? ("user" as const) : ("assistant" as const),
-        content: m.text!,
-      })),
-  ];
+  // Lo dicho hasta ahora, sin el mensaje que se está contestando.
+  const convo = history
+    .filter((m) => m.text && m.id !== lastInbound.id)
+    .map((m) => ({
+      from: m.direction === "in" ? ("cliente" as const) : ("asistente" as const),
+      text: m.text!,
+    }));
+
+  // 019 — Qué se busca en el conocimiento por este mensaje (y con qué se
+  // ordenan las fichas que ve Jev).
+  const retrievalQuery = lastInbound.text ? buildRetrievalQuery(lastInbound.text, convo) : "";
 
   // 018 — Jev decide primero. En modo `on`, lo que alcanza su umbral sale por
   // el carril directo (banco de respuestas, ficha, agenda, archivo) sin LLM;
@@ -273,17 +266,18 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         .map((it) => it.id),
       context: {
         business: { name: branding?.name ?? "el negocio", agent: profile.name },
-        history: history
-          .filter((m) => m.text && m.id !== lastInbound.id)
-          .map((m) => ({
-            from: m.direction === "in" ? ("cliente" as const) : ("asistente" as const),
-            text: m.text!,
-          })),
+        history: convo,
         lastMessage: lastInbound.text,
         offers,
-        fichas: kb
-          .filter((e) => e.kind === "qa" && e.question && e.answer)
-          .map((e) => ({ id: e.id, question: e.question! })),
+        // Con más fichas de las que Jev recibe, van las más parecidas al
+        // mensaje y no las primeras que se cargaron.
+        fichas: rankFichas(
+          kb
+            .filter((e) => e.kind === "qa" && e.question && e.answer)
+            .map((e) => ({ id: e.id, question: e.question!, answer: e.answer! })),
+          retrievalQuery,
+          MAX_FICHAS
+        ).map((f) => ({ id: f.id, question: f.question })),
         files: catalog.map((it) => ({ id: it.id, title: it.title, when: it.description })),
         modalities: modalities ?? [],
       },
@@ -307,6 +301,63 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     decidedAction = direct;
     await markDecision(decisionId, { applied: true });
   } else {
+    // 019 — Lo que llega al LLM de los documentos. Con Jev, cada candidato se
+    // juzga: en `on` pasa solo la evidencia; en `shadow` se registra el juicio
+    // y pasan los candidatos sin filtrar. Sin Jev (o si falla), los primeros.
+    // Solo en este carril: un turno que Jev resuelve directo no busca nada.
+    // Sin documentos cargados la búsqueda devuelve vacío y el turno es el de
+    // siempre.
+    const candidates: Passage[] = retrievalQuery
+      ? await retrieve(organizationId, retrievalQuery, { limit: MAX_GRADED })
+      : [];
+    const jevActive = jevEnabled() && profile.jevMode !== "off";
+    let passages: Passage[] = candidates.slice(0, MAX_EVIDENCE);
+    let retrievalLog: Record<string, unknown> | null = null;
+    if (candidates.length > 0 && jevActive) {
+      const graded = await gradePassages({
+        organizationId,
+        query: retrievalQuery,
+        history: convo,
+        passages: candidates,
+      }).catch((err) => {
+        console.warn(`[conocimiento] el juicio de fragmentos falló: ${err}`);
+        return [];
+      });
+      if (graded.length > 0) {
+        if (profile.jevMode === "on") passages = selectEvidence(graded);
+        retrievalLog = {
+          query: retrievalQuery.slice(0, 300),
+          candidates: summarizeGrades(graded),
+          used: passages.map((p) => p.id),
+        };
+      }
+    }
+
+    const messages: ChatMessage[] = [
+      {
+        role: "system",
+        content: buildAgentSystemPrompt({
+          profile,
+          kb,
+          stages,
+          agenda,
+          offers,
+          now,
+          modalities,
+          address,
+          firstTurn,
+          greeting,
+          catalog,
+          passages,
+        }),
+      },
+      ...history
+        .filter((m) => m.text)
+        .map((m) => ({
+          role: m.direction === "in" ? ("user" as const) : ("assistant" as const),
+          content: m.text!,
+        })),
+    ];
     const result = await chatJson(agentActionSchema(agenda), messages, {
       organizationId,
       kind: "chat",
@@ -342,7 +393,45 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     }
     clearRetry(conversationId);
     decidedAction = result.data;
-    await markDecision(decisionId, { llmAction: result.data.action });
+
+    // 019 — Jev revisa la respuesta redactada: si afirma un dato del negocio
+    // que no está en lo que se le entregó, no se envía. Solo respuestas de
+    // texto; las demás acciones tienen sus propios guardarraíles.
+    if (jevActive && decidedAction.action === "reply" && lastInbound.text) {
+      const verification = await verifyReply({
+        organizationId,
+        knowledge: [
+          `Negocio: ${branding?.name ?? ""}. Asistente: ${profile.name}.`,
+          profile.instructions ?? "",
+          renderKb(kb),
+          renderCatalogContent(catalog) ?? "",
+          renderCatalog(catalog) ?? "",
+          passages.map((p) => `[${p.title}]\n${p.text}`).join("\n\n"),
+          address ? `Dirección del local: ${address}` : "",
+          offers.length ? `Horarios ofrecidos: ${offers.map((o) => o.label).join("; ")}` : "",
+          now ? `Fecha y hora actual: ${now}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+        question: lastInbound.text,
+        reply: decidedAction.text,
+      }).catch(() => null);
+      if (verification) {
+        const applied = verification.blocked && VERIFY_APPLIES && profile.jevMode === "on";
+        retrievalLog = {
+          ...(retrievalLog ?? {}),
+          verify: { unsupported: Number(verification.unsupported.toFixed(3)), blocked: verification.blocked, applied },
+        };
+        if (applied) {
+          console.warn(`[conocimiento] respuesta sin respaldo (${verification.unsupported.toFixed(2)}); sale la frase de confirmar`);
+          decidedAction = { action: "reply", text: say("confirmar_dato") };
+        }
+      }
+    }
+    await markDecision(decisionId, {
+      llmAction: result.data.action,
+      ...(retrievalLog ? { retrieval: retrievalLog } : {}),
+    });
   }
 
   let action: AgentActionType = withGreeting(decidedAction, greeting);

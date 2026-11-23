@@ -81,6 +81,10 @@ const envSchema = z.object({
   TYPESAFE_API_KEY: z.string().optional(),
   TYPESAFE_BASE_URL: z.string().url().optional(),
   TYPESAFE_MODEL: z.string().optional(),
+  // 019 — Conocimiento documental: deja que el CRM lea direcciones de la red
+  // interna (un sitio en localhost). Solo para desarrollo: sin ella, la guarda
+  // SSRF rechaza todo lo que no sea un sitio público.
+  KNOWLEDGE_ALLOW_PRIVATE_URLS: z.string().optional(),
   WA_MOCK_ENABLED: z.string().optional(),
   // API key de un cerebro externo que conduzca la conversación por /api/bot/*.
   // Sin ella, toda esa superficie responde 401.

@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { getSessionOrNull } from "@/lib/auth/session";
 import { getDb, schema } from "@/lib/db";
 import {
   DEFAULT_BRANDING,
@@ -50,6 +51,20 @@ export async function getBrandingContext(
       (meta.branding as Partial<Branding> | undefined) ?? null
     ),
   };
+}
+
+/**
+ * La marca que le toca a QUIEN ESTÁ MIRANDO: la de su organización si hay
+ * sesión; si no (login, páginas públicas), la de la instancia. Con varias
+ * empresas en una instancia, el acento, el título de la pestaña y el icono
+ * salen de aquí — no de "la primera organización".
+ */
+export async function getViewerBrandingContext(): Promise<{
+  organizationId: string | null;
+  branding: Branding;
+}> {
+  const session = await getSessionOrNull().catch(() => null);
+  return getBrandingContext(session?.organizationId ?? null);
 }
 
 export async function getBranding(

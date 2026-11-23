@@ -1061,6 +1061,8 @@ export const capiSettings = pgTable(
 
 // T1.1/T1.6 — configuración de IA por organización y medición de uso.
 export * from "./schema/ai";
+// 019 — conocimiento documental (fuentes y fragmentos).
+export * from "./schema/knowledge";
 
 /**
  * Banco de respuestas: varias formas de decir lo mismo por clave (saludo,
@@ -1109,6 +1111,11 @@ export const turnDecision = pgTable(
     applied: boolean("applied").notNull().default(false),
     /** Qué acción tomó el LLM en ese turno, si respondió él. */
     llmAction: text("llm_action"),
+    /**
+     * 019 — Qué se recuperó del conocimiento documental en ese turno, cómo lo
+     * juzgó Jev y si la respuesta del LLM pasó la verificación.
+     */
+    retrieval: jsonb("retrieval"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
   },
   (t) => [index("turn_decision_org_idx").on(t.organizationId, t.createdAt)]

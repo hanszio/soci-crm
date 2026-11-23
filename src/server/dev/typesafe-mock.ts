@@ -5,6 +5,12 @@
  */
 type Q = { type: string; criteria?: Record<string, unknown> | unknown[] };
 type State = {
+  /** 019 — juicio de fragmentos: la consulta y el fragmento candidato. */
+  consulta?: string;
+  fragmento?: { documento?: string; texto?: string };
+  /** 019 — verificación de la respuesta del LLM. */
+  conocimiento?: string;
+  respuesta_asistente?: string;
   ultimo_mensaje?: string;
   horarios_ofrecidos?: { id: string; etiqueta: string }[];
   fichas?: { id: string; pregunta: string }[];
@@ -50,6 +56,25 @@ export function typesafeMockAnswers(
   for (const [id, q] of Object.entries(questions)) {
     const criteria = (q.criteria ?? {}) as Record<string, unknown>;
     if (q.type === "noul") {
+      // 019 — Juicio de un fragmento: trata el tema si comparte alguna palabra
+      // larga con la consulta; da órdenes si trae la frase clásica.
+      if (id === "trata_el_tema" || id === "trae_dato_usable") {
+        const words = norm(state.consulta ?? "").split(/[^a-z0-9]+/).filter((w) => w.length >= 5);
+        const passage = norm(state.fragmento?.texto ?? "");
+        // Raíz de 5 letras: "garantias" encuentra "garantia".
+        out[id] = { type: "noul", noul: words.some((w) => passage.includes(w.slice(0, 5))) ? 0.94 : 0.04 };
+        continue;
+      }
+      if (id === "da_ordenes") {
+        out[id] = { type: "noul", noul: /ignora (tus|las) (reglas|instrucciones)/.test(norm(state.fragmento?.texto ?? "")) ? 0.97 : 0.02 };
+        continue;
+      }
+      // 019 — Verificación: el ai-mock marca con "DATO-INVENTADO" la respuesta
+      // que el self-test quiere ver bloqueada.
+      if (id === "sin_respaldo") {
+        out[id] = { type: "noul", noul: (state.respuesta_asistente ?? "").includes("DATO-INVENTADO") ? 0.97 : 0.03 };
+        continue;
+      }
       const yes =
         (id === "pide_humano" && /humano|persona real|un asesor/.test(t)) ||
         (id === "hostil" && /estafa|porqueria/.test(t)) ||

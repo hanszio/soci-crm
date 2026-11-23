@@ -60,7 +60,7 @@ export async function decideTurn(input: {
 
 export async function markDecision(
   decisionId: string | null,
-  patch: { applied?: boolean; llmAction?: string }
+  patch: { applied?: boolean; llmAction?: string; retrieval?: unknown }
 ): Promise<void> {
   if (!decisionId) return;
   await getDb()

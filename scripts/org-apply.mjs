@@ -8,9 +8,16 @@
  *   node scripts/org-apply.mjs --config docs/plantillas/contabilidad.json \
  *     --base http://localhost:3100 --admin-email tu@correo --admin-password ••• \
  *     --owner-password ••• [--wa-mock-pn PN-DEMO] [--reset-kb]
+ *     [--site-url https://negocio.com] [--reset-knowledge]
  *
- * Idempotente: si la empresa ya existe la actualiza; las fichas y variantes
- * que ya están no se duplican. --reset-kb borra las fichas antes de cargar.
+ * Idempotente: si la empresa ya existe la actualiza; las fichas, variantes y
+ * páginas que ya están no se duplican. --reset-kb borra las fichas antes de
+ * cargar; --reset-knowledge borra los documentos y el sitio antes de leerlos.
+ *
+ * `branding.logo` es la ruta a un icono (PNG, SVG, ICO, JPEG o WebP ≤256 KB).
+ * `knowledge` son los documentos largos (specs/019): `{url, crawl, importFaqs}`
+ * para un sitio web —`{SITE_URL}` se reemplaza por --site-url— o
+ * `{title, text}` / `{title, file}` para un texto.
  * Los campos que empiezan con "PENDIENTE" no se cargan: son huecos por llenar.
  */
 import { readFileSync } from "node:fs";
@@ -53,10 +60,20 @@ const created = await admin("/api/platform/organizations", "POST", {
   ownerName: cfg.org.ownerName ?? cfg.org.name,
 });
 console.log(`empresa: ${created.status === 201 ? "creada" : created.json?.error?.code ?? created.status}`);
-const api = call(await login(cfg.org.ownerEmail, ownerPassword));
+const ownerCookie = await login(cfg.org.ownerEmail, ownerPassword);
+const api = call(ownerCookie);
 
 const b = cfg.branding ?? {};
 console.log("marca:", (await api("/api/settings/branding", "PUT", { name: (b.name ?? cfg.org.name).slice(0, 30), accent: b.accent ?? "#0d5bff", currency: cfg.org.currency ?? "PEN" })).status);
+if (b.logo && !pending(b.logo)) {
+  // El icono va crudo: el servidor reconoce el formato por los bytes.
+  const res = await fetch(`${BASE}/api/settings/branding/favicon`, {
+    method: "PUT",
+    headers: { origin: BASE, cookie: ownerCookie, "content-type": "application/octet-stream" },
+    body: readFileSync(b.logo),
+  });
+  console.log("logo:", res.status, res.ok ? "" : (await res.json().catch(() => null))?.error?.message ?? "");
+}
 
 const profile = Object.fromEntries(Object.entries(cfg.profile ?? {}).filter(([, v]) => !pending(v)));
 if (Array.isArray(profile.greeting)) profile.greeting = profile.greeting.join("\n");
@@ -75,6 +92,47 @@ for (const e of cfg.kb ?? []) {
   if ((await api("/api/kb", "POST", body)).status === 201) kbAdded++;
 }
 console.log(`fichas: +${kbAdded} (pendientes de datos: ${kbPending})`);
+
+// 019 — Documentos y sitio web. Va después de las fichas de la plantilla: si
+// el sitio publica una pregunta frecuente que la plantilla ya trae, gana la
+// de la plantilla (está revisada a mano).
+if (args["reset-knowledge"]) {
+  for (const src of (await api("/api/knowledge/sources")).json?.sources ?? []) await api(`/api/knowledge/sources/${src.id}`, "DELETE");
+}
+const fichasAntes = ((await api("/api/kb")).json?.entries ?? []).length;
+let knowledgeSent = 0;
+for (const k of cfg.knowledge ?? []) {
+  let body;
+  if (k.url) {
+    const url = k.url.replace("{SITE_URL}", args["site-url"] ?? "{SITE_URL}");
+    if (url.includes("{SITE_URL}")) {
+      console.log("sitio web: sin --site-url, no se lee (la plantilla lo espera)");
+      continue;
+    }
+    body = { kind: "url", url, crawl: Boolean(k.crawl), importFaqs: Boolean(k.importFaqs) };
+  } else {
+    const text = k.file ? readFileSync(k.file, "utf8") : k.text;
+    if (!text || pending(text)) continue;
+    body = { kind: "text", title: k.title ?? path.basename(k.file ?? "Documento"), text };
+  }
+  const r = await api("/api/knowledge/sources", "POST", body);
+  if (r.status === 201 || r.status === 202) knowledgeSent++;
+  else console.log(`conocimiento «${body.url ?? body.title}»: ${r.status} ${r.json?.error?.message ?? ""}`);
+}
+if (knowledgeSent) {
+  // Leer un sitio tarda: se espera a que termine para reportar el resultado.
+  let sources = [];
+  for (let i = 0; i < 150; i++) {
+    sources = (await api("/api/knowledge/sources")).json?.sources ?? [];
+    if (!sources.some((src) => src.status === "pending" || src.status === "indexing")) break;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  const ready = sources.filter((src) => src.status === "ready");
+  const failed = sources.filter((src) => src.status !== "ready");
+  const fichasDespues = ((await api("/api/kb")).json?.entries ?? []).length;
+  console.log(`conocimiento: ${ready.length} documentos listos, ${ready.reduce((a, src) => a + src.chunkCount, 0)} fragmentos; +${fichasDespues - fichasAntes} fichas de preguntas frecuentes del sitio`);
+  for (const src of failed) console.log(`  ✗ ${src.url ?? src.title}: ${src.error ?? src.status}`);
+}
 
 if (cfg.calendar) {
   const cal = Object.fromEntries(Object.entries(cfg.calendar).filter(([, v]) => !pending(v)));

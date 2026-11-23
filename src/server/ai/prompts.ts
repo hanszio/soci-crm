@@ -4,6 +4,8 @@ import {
   renderCatalogContent,
   type CatalogForPrompt,
 } from "@/server/catalog/prompt";
+import { renderPassages } from "@/server/knowledge/prompt";
+import type { Passage } from "@/server/knowledge/retrieve";
 
 type AgentProfile = typeof schema.agentProfile.$inferSelect;
 type KbEntry = typeof schema.kbEntry.$inferSelect;
@@ -103,6 +105,11 @@ export function buildAgentSystemPrompt(input: {
   greeting?: string | null;
   /** T5.1 — archivos activos del catálogo. */
   catalog?: CatalogForPrompt[];
+  /**
+   * 019 — fragmentos del conocimiento documental recuperados para ESTE turno.
+   * Vacío u omitido, el prompt es idéntico al de antes de existir el módulo.
+   */
+  passages?: Passage[];
 }): string {
   const { profile } = input;
   const stageNames = input.stages.map((s) => s.name).join(" | ");
@@ -149,6 +156,7 @@ export function buildAgentSystemPrompt(input: {
         ].join("\n")
       : "Ya te presentaste antes en esta conversación: NO vuelvas a saludar ni a decir tu nombre.",
     `CONOCIMIENTO DEL NEGOCIO (tu única fuente de verdad; si algo no está aquí, NO lo inventes — di que lo confirmarás con el equipo o escala):\n${renderKb(input.kb)}`,
+    renderPassages(input.passages ?? []),
     renderCatalogContent(input.catalog ?? []),
     renderCatalog(input.catalog ?? []),
     `Etapas del pipeline disponibles: ${stageNames}`,

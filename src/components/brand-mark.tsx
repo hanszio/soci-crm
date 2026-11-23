@@ -7,7 +7,7 @@ import {
   BRAND_MARK_TAIL,
   isVoceroName,
 } from "@/lib/brand";
-import { faviconInitial } from "@/lib/favicon";
+import { faviconInitial, uploadedFaviconHref } from "@/lib/favicon";
 import { cn } from "@/lib/utils";
 
 /**
@@ -50,9 +50,24 @@ export function BrandTile({
   branding,
   className,
 }: {
-  branding: Pick<Branding, "name">;
+  branding: Pick<Branding, "name"> & Partial<Pick<Branding, "favicon">>;
   className?: string;
 }) {
+  // Con icono propio, el mosaico ES el icono: sobre fondo claro y sin el
+  // degradado del acento, que suele ser del mismo color que el logo.
+  if (branding.favicon) {
+    return (
+      <span
+        className={cn("flex shrink-0 border bg-white bg-contain bg-center bg-no-repeat", className)}
+        style={{
+          backgroundImage: `url("${uploadedFaviconHref(branding.favicon)}")`,
+          backgroundSize: "68%",
+        }}
+        role="img"
+        aria-label={branding.name}
+      />
+    );
+  }
   return (
     <span
       className={cn(
@@ -95,7 +110,7 @@ export function BrandLogo({
   size = "md",
   className,
 }: {
-  branding: Pick<Branding, "name">;
+  branding: Pick<Branding, "name"> & Partial<Pick<Branding, "favicon">>;
   size?: keyof typeof WORDMARK_SIZE;
   className?: string;
 }) {

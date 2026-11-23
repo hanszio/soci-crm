@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { CatalogSection } from "@/components/agent/catalog-section";
+import { KnowledgeSection } from "@/components/agent/knowledge-section";
 import { RepliesSection } from "@/components/agent/replies-section";
 
 type Profile = {
@@ -123,6 +124,7 @@ export function AgentClient() {
       <div className="grid gap-4 p-4 sm:gap-6 sm:p-6 lg:grid-cols-2">
         <ProfileSection profile={profile} jevAvailable={jevAvailable} onSave={saveProfile} />
         <KbSection entries={entries} kbSize={kbSize} onChanged={() => void refetch()} />
+        <KnowledgeSection onFaqsImported={refetch} />
         <CatalogSection />
         <RepliesSection />
       </div>

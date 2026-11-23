@@ -4,6 +4,10 @@ import { newId } from "@/lib/db/ids";
 import { publish } from "@/server/events/bus";
 import { runAgentTurn } from "@/server/ai/pipeline";
 import { renderKb } from "@/server/ai/prompts";
+import { allChunkTexts } from "@/server/knowledge/retrieve";
+
+/** Cuánto texto documental se le entrega al juez (≈5k tokens). */
+const JUDGE_DOCUMENTS_BUDGET = 20_000;
 import { computeScore, judgeCase } from "@/server/lab/judge";
 import { PERSONAS, type Persona } from "@/server/lab/personas";
 
@@ -90,7 +94,13 @@ async function runAllCases(
     .select()
     .from(schema.kbEntry)
     .where(eq(schema.kbEntry.organizationId, organizationId));
-  const kbText = renderKb(kbEntries);
+  // 019 — El juez evalúa contra TODO lo que el agente puede saber: las fichas
+  // y los documentos. Sin esto marcaría como "fuera de KB" una respuesta
+  // correcta sacada de la web del negocio.
+  const documents = await allChunkTexts(organizationId, JUDGE_DOCUMENTS_BUDGET).catch(() => "");
+  const kbText = [renderKb(kbEntries), documents ? `DOCUMENTOS DEL NEGOCIO:\n${documents}` : ""]
+    .filter(Boolean)
+    .join("\n\n");
 
   const profileRows = await db
     .select()

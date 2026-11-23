@@ -153,6 +153,11 @@ export function faviconCacheKey(branding: Branding): string {
   return `g${h.toString(36)}`;
 }
 
+/** URL del icono que subió el negocio (la versión rompe la caché del navegador). */
+export function uploadedFaviconHref(favicon: { version: number }): string {
+  return `/api/branding/favicon?v=u${favicon.version}`;
+}
+
 /** URL que va en el `<link rel="icon">`. */
 export function faviconHref(branding: Branding): string {
   return `/api/branding/favicon?v=${faviconCacheKey(branding)}`;

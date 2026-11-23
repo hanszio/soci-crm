@@ -46,4 +46,6 @@ scratch/
 .env.deploy
 .tmp-jev-eval.mjs
 .tmp-wa-mine.mjs
+.tmp-rag-eval.mjs
+.dev-media-e2e/
 banco-minado.json
