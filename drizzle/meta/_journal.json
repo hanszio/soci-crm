@@ -148,6 +148,13 @@
       "when": 1793839336287,
       "tag": "0020_conocimiento_documental",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795404208075,
+      "tag": "0021_reglas_deterministas",
+      "breakpoints": true
     }
   ]
 }
