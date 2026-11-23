@@ -1,6 +1,7 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
+import { scoped } from "@/lib/db/tenant";
 import { normalizeMx } from "@/lib/meta/client";
 import { publish } from "@/server/events/bus";
 import { getCredentialsByPhoneNumberId } from "@/server/whatsapp/credentials";
@@ -22,6 +23,16 @@ import { atribucionEnabled } from "@/server/attribution/flag";
 import { recordAttribution } from "@/server/attribution/store";
 import { onLeadActivity } from "@/server/inbox/lead-activity";
 import { maybeRunAgentTurn } from "@/server/ai/trigger";
+import { applyHandoff } from "@/server/ai/handoff";
+import { decideInbound } from "@/server/guard/inbound";
+import { decideSpam, type SpamVerdict } from "@/server/guard/spam";
+import { getSpamWindow } from "@/server/guard/spam-window";
+import { logGuardEvent } from "@/server/guard/log";
+import { cancelQueued } from "@/server/jobs/queue";
+import { hasActiveBooking } from "@/server/agenda/service";
+import { getBranding } from "@/server/branding";
+import { loadSay } from "@/server/replies/bank";
+import { sendText } from "@/server/inbox/send";
 
 /** Tipos de contenido soportados; el resto se ignora sin error. */
 const SUPPORTED_TYPES = new Set([
@@ -465,7 +476,253 @@ export async function ingestInboundMessage(input: {
     data: { conversation: { id: conversation.id } },
   });
 
+  // 020 — Reglas de entrada. Un fallo aquí jamás tumba la ingesta: ante
+  // cualquier error se sigue al turno como antes.
+  let runTurn = true;
+  try {
+    runTurn = await applyInboundRules({
+      organizationId,
+      contact,
+      conversation,
+      text: input.text,
+      hasReferral: Boolean(input.referral),
+    });
+  } catch (err) {
+    console.error("[guard] reglas de entrada fallaron:", err instanceof Error ? err.name : "error");
+  }
+  if (!runTurn) return;
+
   await maybeRunAgentTurn(conversation.id);
+}
+
+/**
+ * 020 — Junta los hechos, decide con `decideInbound` y ejecuta. Devuelve si
+ * el turno del agente debe programarse. Nunca registra el texto del mensaje.
+ */
+async function applyInboundRules(input: {
+  organizationId: string;
+  contact: typeof schema.contact.$inferSelect;
+  conversation: typeof schema.conversation.$inferSelect;
+  text: string | null;
+  hasReferral: boolean;
+}): Promise<boolean> {
+  const db = getDb();
+  const { organizationId, contact, conversation, text } = input;
+
+  const profileRows = await db
+    .select({
+      guardMode: schema.agentProfile.guardMode,
+      enabled: schema.agentProfile.enabled,
+      formality: schema.agentProfile.formality,
+      name: schema.agentProfile.name,
+    })
+    .from(schema.agentProfile)
+    .where(eq(schema.agentProfile.organizationId, organizationId))
+    .limit(1);
+  const profile = profileRows[0];
+  const guardMode = profile?.guardMode ?? "shadow";
+  // Sin agente encendido nadie automático contesta: la frase no sale.
+  const humanInCharge =
+    !conversation.aiEnabled || conversation.handoffAt !== null || !profile?.enabled;
+
+  let spam: SpamVerdict | null = null;
+  let spamExempt = conversation.spamExempt;
+  const evaluable = text !== null && text.trim() !== "";
+  if (evaluable && guardMode !== "off" && !conversation.spamAt) {
+    if (!spamExempt) {
+      spamExempt = await isSpamExempt({
+        organizationId,
+        contactId: contact.id,
+        conversationId: conversation.id,
+        hasReferral: input.hasReferral,
+      });
+    }
+    if (!spamExempt) {
+      const counts = getSpamWindow().record({
+        organizationId,
+        identity: contact.waIdentity,
+        text,
+        now: Date.now(),
+      });
+      spam = decideSpam({ text, ...counts });
+    }
+  }
+
+  const decision = decideInbound({
+    text,
+    guardMode,
+    humanInCharge,
+    contactOptedOut: contact.optedOutAt !== null,
+    conversationSpam: conversation.spamAt !== null,
+    spamExempt,
+    spam,
+  });
+
+  const notifyConversation = () =>
+    publish(organizationId, {
+      type: "conversation.updated",
+      data: { conversation: { id: conversation.id } },
+    });
+  const saySafely = async (key: "baja_confirmada" | "borrar_datos_recibido") => {
+    try {
+      const branding = await getBranding(organizationId).catch(() => null);
+      const say = await loadSay({
+        organizationId,
+        formality: profile?.formality ?? "usted",
+        usedTexts: [],
+        slots: { agente: profile?.name, negocio: branding?.name },
+      });
+      await sendText({
+        conversationId: conversation.id,
+        organizationId,
+        text: say(key),
+        aiGenerated: true,
+      });
+    } catch (err) {
+      // La frase es cortesía: si no sale, la regla se aplica igual.
+      console.error(`[guard] no se pudo enviar ${key}:`, err instanceof Error ? err.name : "error");
+    }
+  };
+  const markOptOut = async () => {
+    await db
+      .update(schema.contact)
+      .set({ optedOutAt: new Date(), optedOutSource: "cliente", updatedAt: new Date() })
+      .where(
+        and(eq(schema.contact.id, contact.id), eq(schema.contact.organizationId, organizationId))
+      );
+    await logGuardEvent({
+      organizationId,
+      conversationId: conversation.id,
+      kind: "optout",
+      rule: "cliente",
+      applied: true,
+    });
+  };
+  const cancelPendingTurns = async () => {
+    await cancelQueued("agent_turn", conversation.id);
+    await cancelQueued("agent_typing", conversation.id);
+  };
+
+  switch (decision.kind) {
+    case "opt_out": {
+      // Primero la frase: con la baja puesta, el envío del agente se rechaza.
+      if (decision.reply) await saySafely("baja_confirmada");
+      await markOptOut();
+      await cancelPendingTurns();
+      notifyConversation();
+      return false;
+    }
+    case "data_deletion": {
+      if (decision.reply) await saySafely("borrar_datos_recibido");
+      if (decision.alsoOptOut) await markOptOut();
+      await applyHandoff(conversation.id, organizationId, "borrar_datos");
+      await cancelPendingTurns();
+      await logGuardEvent({
+        organizationId,
+        conversationId: conversation.id,
+        kind: "deletion",
+        applied: true,
+      });
+      return false;
+    }
+    case "spam": {
+      await db
+        .update(schema.conversation)
+        .set({ spamAt: new Date(), spamRule: decision.rule, updatedAt: new Date() })
+        .where(
+          and(
+            eq(schema.conversation.id, conversation.id),
+            eq(schema.conversation.organizationId, organizationId)
+          )
+        );
+      await cancelPendingTurns();
+      await logGuardEvent({
+        organizationId,
+        conversationId: conversation.id,
+        kind: "spam",
+        rule: decision.rule,
+        applied: true,
+        detail: { score: spam?.score ?? null },
+      });
+      notifyConversation();
+      return false;
+    }
+    case "courtesy_while_opted_out":
+    case "already_spam":
+      return false;
+    case "continue": {
+      if (decision.shadow) {
+        await logGuardEvent({
+          organizationId,
+          conversationId: conversation.id,
+          kind: "spam",
+          rule: decision.shadow.rule,
+          applied: false,
+          detail: { score: spam?.score ?? null },
+        });
+      }
+      if (decision.clearOptOut) {
+        await db
+          .update(schema.contact)
+          .set({ optedOutAt: null, optedOutSource: null, updatedAt: new Date() })
+          .where(
+            and(eq(schema.contact.id, contact.id), eq(schema.contact.organizationId, organizationId))
+          );
+        await logGuardEvent({
+          organizationId,
+          conversationId: conversation.id,
+          kind: "optout",
+          rule: "levantada",
+          applied: true,
+        });
+      }
+      return true;
+    }
+  }
+}
+
+/**
+ * 020 — Exenciones de la regla de publicidad: el mensaje viene de un anuncio,
+ * el contacto tiene atribución o una cita activa, o alguien del negocio ya le
+ * escribió (operador, app del teléfono o plantilla).
+ */
+async function isSpamExempt(input: {
+  organizationId: string;
+  contactId: string;
+  conversationId: string;
+  hasReferral: boolean;
+}): Promise<boolean> {
+  if (input.hasReferral) return true;
+  const db = getDb();
+  const attribution = await db
+    .select({ id: schema.adAttribution.id })
+    .from(schema.adAttribution)
+    .where(
+      scoped(
+        schema.adAttribution.organizationId,
+        input.organizationId,
+        eq(schema.adAttribution.contactId, input.contactId)
+      )
+    )
+    .limit(1);
+  if (attribution[0]) return true;
+  if (await hasActiveBooking(input.organizationId, input.contactId)) return true;
+  const businessOutbound = await db
+    .select({ id: schema.message.id })
+    .from(schema.message)
+    .where(
+      scoped(
+        schema.message.organizationId,
+        input.organizationId,
+        and(
+          eq(schema.message.conversationId, input.conversationId),
+          eq(schema.message.direction, "out"),
+          inArray(schema.message.origin, ["operator", "manual", "template"])
+        )
+      )
+    )
+    .limit(1);
+  return businessOutbound.length > 0;
 }
 
 function toDate(timestamp: string): Date {

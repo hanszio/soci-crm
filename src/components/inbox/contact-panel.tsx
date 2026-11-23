@@ -24,6 +24,7 @@ const HANDOFF_LABELS: Record<string, string> = {
   hostilidad: "El cliente se puso hostil — el agente se retiró",
   manual_reply: "Respondiste desde el teléfono — IA en pausa",
   cita_agendada: "Cita agendada — el equipo continúa",
+  borrar_datos: "Pidió borrar sus datos",
 };
 
 export function ContactPanel({

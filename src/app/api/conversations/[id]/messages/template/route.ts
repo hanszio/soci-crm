@@ -38,6 +38,14 @@ export const POST = withAuth(async (session, req: Request, ctx: Params) => {
       return apiError(templateErrorStatus(err), err.code, err.message);
     }
     if (err instanceof SendError) {
+      // 020: contacto con baja → conflicto, no permiso.
+      if (err.code === "opted_out") {
+        return apiError(
+          409,
+          "opted_out",
+          "Este contacto pidió no recibir más mensajes: no se le pueden enviar plantillas"
+        );
+      }
       return apiError(403, err.code, err.message);
     }
     throw err;

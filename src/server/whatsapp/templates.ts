@@ -14,7 +14,7 @@ import {
   getCredentialsByWabaId,
   markReconnectRequired,
 } from "@/server/whatsapp/credentials";
-import { callGraphSend, SendError } from "@/server/inbox/send";
+import { assertTemplateAllowed, callGraphSend, SendError } from "@/server/inbox/send";
 import { serializeMessage } from "@/server/inbox/ingest";
 import type { WebhookValue } from "@/server/inbox/webhook";
 
@@ -335,6 +335,8 @@ export async function sendTemplate(input: {
       "Conversación de prueba del Laboratorio: el envío real está prohibido"
     );
   }
+  // 020 (FR-6): jamás una plantilla a un contacto con baja.
+  await assertTemplateAllowed(input.conversationId, input.organizationId);
 
   const creds = await getCredentialsByOrg(input.organizationId);
   if (!creds) throw new TemplateError("not_connected", "Sin número conectado");
