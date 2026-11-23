@@ -728,6 +728,9 @@ async function deliverReply(
       await applyHandoff(conversation.id, conversation.organizationId, "ventana");
       return;
     }
+    // 020: la baja llegó con el turno ya en curso (o el contacto con baja
+    // mandó un adjunto sin texto). El agente calla; no es un fallo del turno.
+    if (err instanceof SendError && err.code === "opted_out") return;
     throw err;
   }
 }
