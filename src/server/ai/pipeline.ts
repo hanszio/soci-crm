@@ -1,4 +1,4 @@
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ne } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
@@ -41,6 +41,14 @@ import {
   nextProviderRetry,
   stripSlotSentences,
 } from "@/server/ai/policy";
+import { logGuardEvent } from "@/server/guard/log";
+import {
+  AGENDA_REMINDERS,
+  authoredText,
+  buildOutboundContext,
+  reviewAuthoredAction,
+  shouldDiscardStale,
+} from "@/server/ai/turn-guard";
 
 /**
  * Turno del agente (FR-021..FR-025).
@@ -58,6 +66,14 @@ const globalForAgent = globalThis as unknown as { __agentRunning?: RunningMap };
 function runningMap(): RunningMap {
   if (!globalForAgent.__agentRunning) globalForAgent.__agentRunning = new Map();
   return globalForAgent.__agentRunning;
+}
+
+/** 020 — Descartes seguidos por turno viejo, por conversación (FR-17). */
+const globalForStale = globalThis as unknown as { __agentStaleDiscards?: Map<string, number> };
+
+function staleDiscards(): Map<string, number> {
+  if (!globalForStale.__agentStaleDiscards) globalForStale.__agentStaleDiscards = new Map();
+  return globalForStale.__agentStaleDiscards;
 }
 
 /**
@@ -393,26 +409,74 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     }
     clearRetry(conversationId);
     decidedAction = result.data;
+    const knowledge = buildKnowledge({
+      businessName: branding?.name ?? "",
+      agentName: profile.name,
+      instructions: profile.instructions,
+      kb,
+      catalog,
+      passages,
+      address,
+      offers,
+      now,
+    });
+
+    // 020 — Revisión determinista de lo que redactó el modelo, antes de Jev:
+    // una respuesta descartada por una regla no llega a Jev. Un error aquí
+    // jamás tumba el turno: sigue como si la regla no existiera.
+    let guardFallback = false;
+    try {
+      const mode = profile.guardMode;
+      if ((mode === "shadow" || mode === "on") && authoredText(decidedAction) !== null) {
+        const activeBooking = await hasActiveBooking(organizationId, conversation.contactId).catch(() => false);
+        const customerTexts = history.filter((m) => m.direction === "in" && m.text).map((m) => m.text!);
+        const review = await reviewAuthoredAction(decidedAction, {
+          mode,
+          contextFor: (candidate) =>
+            buildOutboundContext({
+              knowledge,
+              customerTexts,
+              action: candidate,
+              agenda,
+              reminders: AGENDA_REMINDERS,
+              hasActiveBooking: activeBooking,
+              allowedDomains: profile.allowedDomains,
+              maxChars: profile.maxReplyChars,
+            }),
+          // Una sola nueva redacción, sin el ciclo de reintentos del proveedor.
+          redraft: async (note) => {
+            const again = await chatJson(
+              agentActionSchema(agenda),
+              [...messages, { role: "system", content: note }],
+              { organizationId, kind: "chat" }
+            );
+            return again.ok ? again.data : null;
+          },
+          log: (event) =>
+            logGuardEvent({
+              organizationId,
+              conversationId,
+              kind: "output",
+              rule: event.rule,
+              applied: event.applied,
+              ...(event.detail ? { detail: event.detail } : {}),
+            }),
+          safeText: () => say("respuesta_segura"),
+        });
+        decidedAction = review.action;
+        guardFallback = review.fallback;
+      }
+    } catch (err) {
+      console.warn(`[guard] la revisión de salida falló: ${err instanceof Error ? err.name : "error"}`);
+    }
 
     // 019 — Jev revisa la respuesta redactada: si afirma un dato del negocio
     // que no está en lo que se le entregó, no se envía. Solo respuestas de
     // texto; las demás acciones tienen sus propios guardarraíles.
-    if (jevActive && decidedAction.action === "reply" && lastInbound.text) {
+    if (jevActive && !guardFallback && decidedAction.action === "reply" && lastInbound.text) {
       const verification = await verifyReply({
         organizationId,
-        knowledge: [
-          `Negocio: ${branding?.name ?? ""}. Asistente: ${profile.name}.`,
-          profile.instructions ?? "",
-          renderKb(kb),
-          renderCatalogContent(catalog) ?? "",
-          renderCatalog(catalog) ?? "",
-          passages.map((p) => `[${p.title}]\n${p.text}`).join("\n\n"),
-          address ? `Dirección del local: ${address}` : "",
-          offers.length ? `Horarios ofrecidos: ${offers.map((o) => o.label).join("; ")}` : "",
-          now ? `Fecha y hora actual: ${now}` : "",
-        ]
-          .filter(Boolean)
-          .join("\n\n"),
+        knowledge,
         question: lastInbound.text,
         reply: decidedAction.text,
       }).catch(() => null);
@@ -461,6 +525,48 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     console.warn(`[agente] el modelo redactó horarios; se re-ofrece con los reales`);
     const intro = stripSlotSentences(action.text);
     action = { action: "offer_slots", reply: intro || undefined };
+  }
+
+  // 020 — Turno fresco (FR-16, FR-17): si entró un mensaje mientras el modelo
+  // redactaba, lo redactado ya no contesta a la conversación. Se descarta sin
+  // efectos y se reprograma ya; nada con efecto ocurre antes de este punto.
+  // Con 2 descartes seguidos se entrega igual. No aplica al Laboratorio.
+  if (!conversation.isTest) {
+    try {
+      const newer = await db
+        .select({ id: schema.message.id })
+        .from(schema.message)
+        .where(
+          and(
+            eq(schema.message.conversationId, conversationId),
+            eq(schema.message.direction, "in"),
+            gt(schema.message.createdAt, lastInbound.createdAt),
+            ne(schema.message.id, lastInbound.id)
+          )
+        )
+        .limit(1);
+      const discards = staleDiscards().get(conversationId) ?? 0;
+      if (shouldDiscardStale({ hasNewerInbound: newer.length > 0, discards, isTest: conversation.isTest })) {
+        // El trabajo en curso ya está `running`: este `queued` es otra fila y
+        // el poller lo toma en su siguiente vuelta (o lo pospone si sigue
+        // ocupado), así que el mensaje nuevo siempre recibe su turno.
+        await enqueue({ organizationId, kind: "agent_turn", conversationId, runAt: new Date() });
+        const { kick } = await import("@/server/jobs/poller");
+        kick();
+        staleDiscards().set(conversationId, discards + 1);
+        await logGuardEvent({
+          organizationId,
+          conversationId,
+          kind: "stale",
+          applied: true,
+          detail: { discards: discards + 1 },
+        });
+        return;
+      }
+      staleDiscards().delete(conversationId);
+    } catch (err) {
+      console.warn(`[guard] la comprobación de turno fresco falló: ${err instanceof Error ? err.name : "error"}`);
+    }
   }
 
   // 015 — Agenda. Un fallo del motor degrada el turno (el agente responde sin
@@ -677,6 +783,33 @@ function materializePlan(
     case "handoff":
       return { action: "handoff", reason: plan.reason, farewell: ctx.say("pasar_a_asesor") };
   }
+}
+
+/** Lo que se le entregó al modelo como conocimiento: lo revisan el guard de salida y Jev. */
+function buildKnowledge(input: {
+  businessName: string;
+  agentName: string;
+  instructions: string | null;
+  kb: (typeof schema.kbEntry.$inferSelect)[];
+  catalog: Parameters<typeof renderCatalog>[0];
+  passages: Passage[];
+  address: string | null;
+  offers: { label: string }[];
+  now: string | undefined;
+}): string {
+  return [
+    `Negocio: ${input.businessName}. Asistente: ${input.agentName}.`,
+    input.instructions ?? "",
+    renderKb(input.kb),
+    renderCatalogContent(input.catalog) ?? "",
+    renderCatalog(input.catalog) ?? "",
+    input.passages.map((p) => `[${p.title}]\n${p.text}`).join("\n\n"),
+    input.address ? `Dirección del local: ${input.address}` : "",
+    input.offers.length ? `Horarios ofrecidos: ${input.offers.map((o) => o.label).join("; ")}` : "",
+    input.now ? `Fecha y hora actual: ${input.now}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** Antepone el saludo del primer mensaje a lo que vaya a decir el agente. */
