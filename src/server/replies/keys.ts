@@ -35,6 +35,10 @@ export const REPLY_KEYS = [
   "pasar_a_asesor",
   "espera",
   "confirmar_dato",
+  "respuesta_segura",
+  "baja_confirmada",
+  "borrar_datos_recibido",
+  "audio_no_entendido",
 ] as const;
 export type ReplyKey = (typeof REPLY_KEYS)[number];
 
@@ -58,6 +62,10 @@ export const REPLY_KEY_META: Record<ReplyKey, { label: string; hint: string; gro
   pasar_a_asesor: { group: "Otros", label: "Pasar a una persona", hint: "Antes de dejar la conversación al equipo." },
   espera: { group: "Otros", label: "Pedir un momento", hint: "Cuando algo falla y el equipo va a responder." },
   confirmar_dato: { group: "Otros", label: "Confirmar un dato", hint: "Cuando la respuesta redactada traía un dato que no está en el conocimiento." },
+  respuesta_segura: { group: "Otros", label: "Respuesta que no pasó la revisión", hint: "Cuando la respuesta redactada no pasó la revisión." },
+  baja_confirmada: { group: "Otros", label: "Baja confirmada", hint: "Cuando el cliente pide que no le escriban más." },
+  borrar_datos_recibido: { group: "Otros", label: "Solicitud de borrado recibida", hint: "Cuando el cliente pide que borren sus datos. Usa {negocio}." },
+  audio_no_entendido: { group: "Otros", label: "Nota de voz no entendida", hint: "Cuando llega una nota de voz que no se pudo entender." },
 };
 
 const USTED: Record<ReplyKey, string[]> = {
@@ -131,6 +139,34 @@ const USTED: Record<ReplyKey, string[]> = {
     "Déjeme confirmarlo con el equipo y le respondo por este medio.",
     "No quiero darle un dato equivocado: lo consulto con el equipo y le aviso.",
   ],
+  respuesta_segura: [
+    "Permítame un momento, lo confirmo con el equipo y le respondo por aquí.",
+    "Déjeme verificarlo con el equipo y enseguida le escribo.",
+    "Un momento, por favor: lo consulto con el equipo para darle la información correcta.",
+    "Lo confirmo con el equipo y le respondo en cuanto tenga el dato.",
+    "Deme un momento para revisarlo con el equipo y le contesto por este medio.",
+  ],
+  baja_confirmada: [
+    "Entendido, ya no recibirá más mensajes de nuestra parte.",
+    "Listo, dejará de recibir mensajes de {negocio}.",
+    "De acuerdo, no le enviaremos más mensajes.",
+    "Queda registrado: no recibirá más mensajes por este medio.",
+    "Hecho, ya no recibirá mensajes de {negocio}.",
+  ],
+  borrar_datos_recibido: [
+    "Recibimos su solicitud. Pasa al equipo de {negocio} para atenderla.",
+    "Su solicitud de borrado de datos queda con el equipo de {negocio}, que se encargará de atenderla.",
+    "Entendido. Turnamos su solicitud al equipo de {negocio} para que la atienda.",
+    "Anotamos su solicitud y la pasamos al equipo de {negocio} para atenderla.",
+    "Gracias por avisarnos. El equipo de {negocio} recibirá su solicitud para atenderla.",
+  ],
+  audio_no_entendido: [
+    "No alcancé a entender su nota de voz. ¿Me lo podría escribir, por favor?",
+    "Disculpe, no pude escuchar bien el audio. ¿Sería tan amable de escribirlo?",
+    "No logré entender el audio. ¿Podría escribirme su mensaje, por favor?",
+    "Perdone, el audio no se entendió. ¿Me lo escribe, por favor?",
+    "No pude entender la nota de voz, ¿me la puede enviar por escrito?",
+  ],
 };
 
 const TU: Record<ReplyKey, string[]> = {
@@ -188,6 +224,34 @@ const TU: Record<ReplyKey, string[]> = {
     "Ese dato prefiero confirmarlo con el equipo para no darte información equivocada. Te escribo por aquí.",
     "Déjame confirmarlo con el equipo y te respondo por aquí.",
     "No quiero darte un dato equivocado: lo consulto con el equipo y te aviso.",
+  ],
+  respuesta_segura: [
+    "Dame un momento, lo confirmo con el equipo y te respondo por aquí.",
+    "Déjame verificarlo con el equipo y enseguida te escribo.",
+    "Un momento, por favor: lo consulto con el equipo para darte la información correcta.",
+    "Lo confirmo con el equipo y te respondo en cuanto tenga el dato.",
+    "Dame un momento para revisarlo con el equipo y te contesto por este medio.",
+  ],
+  baja_confirmada: [
+    "Entendido, ya no recibirás más mensajes de nuestra parte.",
+    "Listo, dejarás de recibir mensajes de {negocio}.",
+    "De acuerdo, no te enviaremos más mensajes.",
+    "Queda registrado: no recibirás más mensajes por este medio.",
+    "Hecho, ya no recibirás mensajes de {negocio}.",
+  ],
+  borrar_datos_recibido: [
+    "Recibimos tu solicitud. Pasa al equipo de {negocio} para atenderla.",
+    "Tu solicitud de borrado de datos queda con el equipo de {negocio}, que se encargará de atenderla.",
+    "Entendido. Turnamos tu solicitud al equipo de {negocio} para que la atienda.",
+    "Anotamos tu solicitud y la pasamos al equipo de {negocio} para atenderla.",
+    "Gracias por avisarnos. El equipo de {negocio} recibirá tu solicitud para atenderla.",
+  ],
+  audio_no_entendido: [
+    "No alcancé a entender tu nota de voz. ¿Me lo podrías escribir, por favor?",
+    "Disculpa, no pude escuchar bien el audio. ¿Serías tan amable de escribirlo?",
+    "No logré entender el audio. ¿Podrías escribirme tu mensaje, por favor?",
+    "Perdona, el audio no se entendió. ¿Me lo escribes, por favor?",
+    "No pude entender la nota de voz, ¿me la puedes enviar por escrito?",
   ],
 };
 
