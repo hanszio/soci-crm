@@ -11,6 +11,8 @@ export const MESSAGES_FOR_BURST = 8;
 export const CONTENT_THRESHOLD = 3;
 /** Un texto corto pueden escribirlo dos clientes («hola, ¿sigue disponible?»). */
 export const MIN_CHARS_FOR_MASS = 40;
+/** Puntos de contenido mínimos para marcar «masivo»: un mensaje prellenado (botón de la web) lo envían muchos clientes reales. */
+export const MASS_MIN_CONTENT_SCORE = 1;
 
 export type SpamRule = "masivo" | "rafaga" | "contenido";
 export type SpamVerdict =
@@ -196,7 +198,8 @@ export function decideSpam(input: {
   const score = contentScore(input.text, { normalDomains: input.normalDomains });
   if (
     input.distinctSenders >= SENDERS_FOR_MASS &&
-    normalizeText(input.text).length >= MIN_CHARS_FOR_MASS
+    normalizeText(input.text).length >= MIN_CHARS_FOR_MASS &&
+    score >= MASS_MIN_CONTENT_SCORE
   ) {
     return { spam: true, rule: "masivo", score };
   }

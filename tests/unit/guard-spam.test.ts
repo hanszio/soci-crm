@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   CONTENT_THRESHOLD,
+  MASS_MIN_CONTENT_SCORE,
   MESSAGES_FOR_BURST,
   MIN_CHARS_FOR_MASS,
   contentScore,
@@ -12,7 +13,10 @@ import { SpamWindow } from "@/server/guard/spam-window";
 
 const T0 = 1_700_000_000_000;
 const MIN = 60_000;
-const LONG = "Hola, vi su anuncio y quisiera conocer los precios de todos los paquetes disponibles";
+// Mensaje prellenado de un botón de la web: limpio, sin señales de publicidad.
+const CLEAN = "Hola, quiero información sobre el plan emprendedor que vi en su web";
+// Anuncio largo con una sola señal (1 punto): basta para «masivo» si llega de 3 identidades.
+const LONG = "Hola, vi su anuncio y quisiera conocer los precios, se puede trabajar desde casa";
 
 function feed(w: SpamWindow, org: string, identity: string, text: string, now: number) {
   const c = w.record({ organizationId: org, identity, text, now });
@@ -37,11 +41,11 @@ describe("masivo", () => {
 
   it("un texto de 39 caracteres no marca", () => {
     const w = new SpamWindow();
-    const short = "a".repeat(MIN_CHARS_FOR_MASS - 1);
+    const short = `trading ${"a".repeat(MIN_CHARS_FOR_MASS - 9)}`;
     feed(w, "o1", "a", short, T0);
     feed(w, "o1", "b", short, T0 + 1);
     expect(feed(w, "o1", "c", short, T0 + 2).spam).toBe(false);
-    const exact = "b".repeat(MIN_CHARS_FOR_MASS);
+    const exact = `trading ${"b".repeat(MIN_CHARS_FOR_MASS - 8)}`;
     feed(w, "o1", "a", exact, T0);
     feed(w, "o1", "b", exact, T0 + 1);
     expect(feed(w, "o1", "c", exact, T0 + 2)).toMatchObject({ spam: true, rule: "masivo" });
@@ -52,6 +56,23 @@ describe("masivo", () => {
     feed(w, "o1", "a", LONG, T0);
     feed(w, "o1", "b", LONG, T0 + 1000);
     expect(feed(w, "o1", "c", LONG, T0 + 61 * MIN).spam).toBe(false);
+  });
+
+  it("mensaje prellenado limpio desde 5 identidades no marca", () => {
+    expect(contentScore(CLEAN)).toBeLessThan(MASS_MIN_CONTENT_SCORE);
+    const w = new SpamWindow();
+    for (const id of ["a", "b", "c", "d", "e"]) {
+      const c = w.record({ organizationId: "o1", identity: id, text: CLEAN, now: T0 });
+      expect(decideSpam({ text: CLEAN, ...c }).spam).toBe(false);
+    }
+  });
+
+  it("anuncio con una señal desde 3 identidades marca", () => {
+    expect(contentScore(LONG)).toBe(MASS_MIN_CONTENT_SCORE);
+    const w = new SpamWindow();
+    feed(w, "o1", "a", LONG, T0);
+    feed(w, "o1", "b", LONG, T0 + 1);
+    expect(feed(w, "o1", "c", LONG, T0 + 2)).toMatchObject({ spam: true, rule: "masivo", score: 1 });
   });
 
   it("la misma identidad repitiendo no suma identidades", () => {
