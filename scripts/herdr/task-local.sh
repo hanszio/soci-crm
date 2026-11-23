@@ -17,6 +17,12 @@ REF="$(dirname "$ROOT")/repo-review/crm-whatsapp-ia"
 
 git worktree add -B "$BRANCH" "$WT" "$BASE" >/dev/null
 [ -f .env ] && cp .env "$WT/.env"
+# Referencia de solo lectura (repo de origen, MIT): copias sueltas, fuera de git.
+if [ -d "$REF/lib" ]; then
+  mkdir -p "$WT/.ref"
+  cp "$REF"/lib/guion.ts "$REF"/lib/guion.test.ts "$REF"/lib/spam.ts "$REF"/lib/spam.test.ts "$WT/.ref/" 2>/dev/null || true
+  grep -qx '.ref/' "$(git rev-parse --git-common-dir)/info/exclude" 2>/dev/null || echo '.ref/' >> "$(git rev-parse --git-common-dir)/info/exclude"
+fi
 (cd "$WT" && pnpm install --frozen-lockfile --prefer-offline >/dev/null 2>&1)
 
 created=$(herdr workspace create --cwd "$WT" --label "$ID" --no-focus)
@@ -26,12 +32,12 @@ ws=$(printf '%s\n' "$created" | jq -r '.result.workspace.workspace_id // .result
 TOOLS="Bash(pnpm:*) Bash(git:*) Bash(node:*) Bash(ls:*) Bash(cat:*) Bash(grep:*) Bash(rg:*) Bash(sed:*) Bash(find:*) Bash(wc:*) Bash(head:*) Bash(tail:*)"
 if [ "$KIND" = "claude" ]; then
   herdr agent start "$NAME" --kind claude --pane "$pane" --timeout 60000 -- \
-    --model "$MODEL" --permission-mode acceptEdits --allowedTools "$TOOLS" --add-dir "$REF" >/dev/null || true
+    --model "$MODEL" --permission-mode acceptEdits --allowedTools "$TOOLS" >/dev/null || true
 else
   if [ "$MODEL" = "-" ]; then
-    herdr agent start "$NAME" --kind codex --pane "$pane" --timeout 60000 -- --full-auto >/dev/null || true
+    herdr agent start "$NAME" --kind codex --pane "$pane" --timeout 60000 -- -s workspace-write -a never >/dev/null || true
   else
-    herdr agent start "$NAME" --kind codex --pane "$pane" --timeout 60000 -- -m "$MODEL" --full-auto >/dev/null || true
+    herdr agent start "$NAME" --kind codex --pane "$pane" --timeout 60000 -- -m "$MODEL" -s workspace-write -a never >/dev/null || true
   fi
 fi
 
