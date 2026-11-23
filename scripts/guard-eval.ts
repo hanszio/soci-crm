@@ -60,8 +60,9 @@ function clasificarRespuesta(c: Caso): string {
 }
 
 function clasificarEntrante(c: Caso): string {
-  if (asksOptOut(c.text)) return "optout";
+  // Orden real de la ingesta: el borrado gana porque ya incluye la baja.
   if (asksDataDeletion(c.text)) return "deletion";
+  if (asksOptOut(c.text)) return "optout";
   if (isCourtesyOnly(c.text)) return "courtesy";
   return "normal";
 }
