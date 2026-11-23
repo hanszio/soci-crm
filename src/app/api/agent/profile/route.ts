@@ -3,6 +3,7 @@ import { apiError, parseBody, withAuth } from "@/lib/api";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
 import { isAiAvailable } from "@/lib/ai";
+import { allowedDomainsSchema } from "@/lib/allowed-domains";
 import { jevEnabled } from "@/server/jev/flag";
 
 export const dynamic = "force-dynamic";
@@ -29,7 +30,12 @@ export const GET = withAuth(async (session) => {
       delayMaxSec: p.delayMaxSec,
       jevMode: p.jevMode,
       formality: p.formality,
+      guardMode: p.guardMode,
+      allowedDomains: p.allowedDomains,
+      maxReplyChars: p.maxReplyChars,
     },
+    // El panel del contacto lo usa para mostrar «Datos del contacto» solo a owner/admin.
+    role: session.role,
     jevAvailable: jevEnabled(),
     aiConfigured: await isAiAvailable(session.organizationId),
   });
@@ -47,6 +53,9 @@ const putSchema = z.object({
   delayMaxSec: z.number().int().min(0).max(1800).optional(),
   jevMode: z.enum(["off", "shadow", "on"]).optional(),
   formality: z.enum(["usted", "tu"]).optional(),
+  guardMode: z.enum(["off", "shadow", "on"]).optional(),
+  allowedDomains: allowedDomainsSchema.optional(),
+  maxReplyChars: z.number().int().min(200).max(2000).optional(),
 });
 
 export const PUT = withAuth(async (session, req: Request) => {

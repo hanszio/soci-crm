@@ -6,8 +6,18 @@ export type ConversationDto = {
   id: string;
   /** 014: canal de la conversacion, para el distintivo de la bandeja. */
   channel: Channel;
-  contact: { id: string; name: string; phone: string | null };
+  contact: {
+    id: string;
+    name: string;
+    phone: string | null;
+    /** 020: ISO de cuando pidió no recibir mensajes (baja), o null. */
+    optedOutAt: string | null;
+  };
   stageName: string | null;
+  /** 020: ISO de cuando las reglas la marcaron como publicidad, o null. */
+  spamAt: string | null;
+  /** 020: qué regla la marcó (masivo, rafaga, contenido), o null. */
+  spamRule: string | null;
   aiEnabled: boolean;
   handoffAt: string | null;
   handoffReason: string | null;
