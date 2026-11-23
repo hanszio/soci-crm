@@ -148,12 +148,33 @@ const TRASPASO = new RegExp(
     String.raw`\b(?:le|te|les|lo|la)\s+(?:pongo|ponemos|pondre|pondremos)\s+en\s+contacto\s+con\s+${DET}\s+${PERSONA}\b`,
     // «su caso fue derivado a…».
     String.raw`\b(?:caso|consulta|conversacion|solicitud|chat)\s+(?:ya\s+)?(?:fue|ha\s+sido|esta|quedo)\s+(?:derivad|transferid|escalad|pasad|asignad|notificad)[oa]\b`,
-    // «un asesor se pondrá en contacto», «un asesor le escribirá», «la contactarán».
-    String.raw`\bse\s+(?:pondra|pondran|comunicara|comunicaran|contactara|contactaran)\b`,
-    String.raw`\b(?:le|la|lo|te|les|los)\s+(?:contactara|contactaran|llamara|llamaran|escribira|escribiran)\b`,
+    // «un asesor se pondrá en contacto». «Se pondrá al día» no es traspaso: exige «en contacto».
+    String.raw`\bse\s+(?:pondra|pondran)\s+en\s+contacto\b`,
   ].join("|"),
   "g",
 );
+
+// «Le escribirá», «la contactarán»: solo es traspaso si lo hace alguien del equipo o si no hay sujeto
+// («La contactarán pronto»). «SUNAT le escribirá», «el banco lo contactará» son terceros: no cuentan.
+const CONTACTO_FUTURO = /\b(?:(?:le|la|lo|te|les|los)\s+(?:contactara|contactaran|llamara|llamaran|escribira|escribiran)|se\s+(?:comunicara|comunicaran|contactara|contactaran))\b/g;
+const SUJETO_EQUIPO = new RegExp(String.raw`\balguien\b|\b${PERSONA}\b`);
+const SOLO_ADVERBIOS = /^(?:(?:ya|pronto|luego|entonces|despues|en|breve|hoy|manana|seguro|y|e|pues|asi|tambien|perfecto|listo|ok|claro|muy|mas|tarde|enseguida|ahora|mismo|esta|noche|semana|en|un|rato|minutos|poco|despues|tranquilo|tranquila)\s*)*$/;
+const SUFIJO_TERCERO = new RegExp(String.raw`^\s+(?:un|una|el|la|los|las)\s+(?!(?:${PERSONA}|lunes|martes|miercoles|jueves|viernes|sabado|domingo|dia|manana|tarde|noche|semana|proxim[oa]|mismo|mas)\b)[a-z]+`);
+
+/** Contacto futuro hecho por el equipo o impersonal; `null` si el sujeto es un tercero. */
+function contactoDelEquipo(f: string): string | null {
+  for (const m of f.matchAll(CONTACTO_FUTURO)) {
+    const i = m.index ?? 0;
+    if (NEGACION_PREVIA.test(f.slice(0, i))) continue;
+    const prefijo = f.slice(f.slice(0, i).search(/[^,;:]*$/), i).trim();
+    const sufijo = f.slice(i + m[0].length);
+    if (SUJETO_EQUIPO.test(prefijo)) return m[0];
+    if (prefijo === "" || SOLO_ADVERBIOS.test(prefijo)) {
+      if (!SUFIJO_TERCERO.test(sufijo)) return m[0];
+    }
+  }
+  return null;
+}
 
 // ---------------------------------------------------------------------------
 // unbacked_promise
@@ -268,7 +289,7 @@ export function checkOutbound(text: string, ctx: OutboundContext): OutboundResul
   // 3. Traspaso a una persona que el turno no ejecutó.
   if (!ctx.executed.handoff) {
     for (const f of frases) {
-      const hit = primeraAfirmada(TRASPASO, f);
+      const hit = primeraAfirmada(TRASPASO, f) ?? contactoDelEquipo(f);
       if (hit) return fallo("claims_handoff", hit, text);
     }
   }

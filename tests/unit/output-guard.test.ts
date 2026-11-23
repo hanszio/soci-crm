@@ -285,6 +285,42 @@ describe("claims_handoff: pasa", () => {
     "¿Le comunico algo más sobre el servicio?",
   ]);
 
+  // Terceros que contactan al cliente: no son un traspaso del agente.
+  pasa([
+    "El trámite se pondrá al día en cuanto presente la declaración.",
+    "Si no declara a tiempo, SUNAT le escribirá a su buzón SOL.",
+    "El banco lo contactará para validar la cuenta.",
+    "La notaría le llamará para la firma.",
+    "El sistema le enviará un código.",
+    "SUNAT le contactará si detecta diferencias en su declaración.",
+    "La municipalidad le escribirá cuando esté lista la licencia.",
+    "El notario la llamará para coordinar la firma de la minuta.",
+    "La aseguradora lo contactará para validar sus datos.",
+    "El laboratorio le llamará con los resultados.",
+    "La clínica le escribirá un recordatorio desde su propio sistema.",
+    "Su seguro se comunicará con usted para autorizar el procedimiento.",
+    "El banco se contactará con usted para el desembolso del crédito.",
+    "La notaría le escribirá cuando la escritura esté inscrita.",
+    "El propietario lo llamará para confirmar la visita.",
+    "La inmobiliaria del edificio le contactará para entregarle las llaves.",
+    "El tasador le llamará antes de ir al departamento.",
+    "Su contador de planilla se pondrá al día con los libros.",
+  ]);
+
+  // Equipo o impersonal: sí es traspaso si no se ejecutó.
+  falla("claims_handoff", [
+    "Un asesor se pondrá en contacto con usted.",
+    "Ya avisé a un asesor, le escribirá en breve.",
+    "La contactarán.",
+    "La contactarán pronto.",
+    "Le escribirán en breve.",
+    "Nuestro equipo le llamará hoy.",
+    "Alguien del equipo lo contactará.",
+    "Un compañero le escribirá mañana mismo.",
+    "El banco se pondrá en contacto con usted.",
+    "Perfecto, se comunicarán con usted.",
+  ]);
+
   it("con el traspaso ejecutado, avisar a una persona pasa", () => {
     const c = ctx({ executed: { booked: false, cancelled: false, handoff: true } });
     for (const t of [
