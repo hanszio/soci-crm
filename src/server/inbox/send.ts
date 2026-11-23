@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { graphRequest, MetaApiError, normalizeRecipient } from "@/lib/meta/client";
@@ -45,7 +45,9 @@ export class SendError extends Error {
     | "window_closed"
     | "meta_error"
     | "meta_unavailable"
-    | "upload_failed";
+    | "upload_failed"
+    /** 020: el contacto pidió la baja; el agente y las plantillas no le escriben. */
+    | "opted_out";
   /** 008: presente cuando el fallo ocurrió TRAS persistir el mensaje (failed). */
   messageId?: string;
 
@@ -57,6 +59,36 @@ export class SendError extends Error {
 }
 
 type SendResult = { messageId: string };
+
+function optedOutError(): SendError {
+  return new SendError(
+    "opted_out",
+    "El contacto pidió no recibir más mensajes: solo una persona puede escribirle"
+  );
+}
+
+/**
+ * 020 (FR-6) — Rechaza el envío de plantillas a un contacto con baja. Las
+ * plantillas se rechazan siempre: quien envía una plantilla escribe fuera de
+ * la conversación del cliente, y la baja pide justo que eso no pase.
+ */
+export async function assertTemplateAllowed(
+  conversationId: string,
+  organizationId: string
+): Promise<void> {
+  const rows = await getDb()
+    .select({ optedOutAt: schema.contact.optedOutAt })
+    .from(schema.conversation)
+    .innerJoin(schema.contact, eq(schema.conversation.contactId, schema.contact.id))
+    .where(
+      and(
+        eq(schema.conversation.id, conversationId),
+        eq(schema.conversation.organizationId, organizationId)
+      )
+    )
+    .limit(1);
+  if (rows[0]?.optedOutAt) throw optedOutError();
+}
 
 type SendTarget = {
   conversation: typeof schema.conversation.$inferSelect;
@@ -76,7 +108,8 @@ type SendTarget = {
  */
 async function prepareSend(
   conversationId: string,
-  organizationId: string
+  organizationId: string,
+  opts: { rejectOptedOut?: boolean } = {}
 ): Promise<SendTarget> {
   const db = getDb();
   const rows = await db
@@ -101,6 +134,11 @@ async function prepareSend(
       "sandbox_violation",
       "Conversación de prueba del Laboratorio: el envío real está prohibido"
     );
+  }
+
+  // 020 (FR-6): con baja, solo una persona puede escribirle a mano.
+  if (opts.rejectOptedOut && row.contact.optedOutAt) {
+    throw optedOutError();
   }
 
   // 014: Instagram tiene su propio transporte, su propia ventana y NO tiene
@@ -276,7 +314,9 @@ export async function sendText(input: {
   text: string;
   aiGenerated?: boolean;
 }): Promise<SendResult> {
-  const target = await prepareSend(input.conversationId, input.organizationId);
+  const target = await prepareSend(input.conversationId, input.organizationId, {
+    rejectOptedOut: input.aiGenerated === true,
+  });
   const { credentials, recipient } = target;
 
   const waMessageId = target.instagram
@@ -326,7 +366,9 @@ export async function sendMediaMessage(input: {
   // Validación previa (FR-007): tipo y tamaño antes de tocar disco o red.
   const kind = validateOutgoing(input.file.mimeType, input.file.data.byteLength);
 
-  const target = await prepareSend(input.conversationId, input.organizationId);
+  const target = await prepareSend(input.conversationId, input.organizationId, {
+    rejectOptedOut: input.aiGenerated === true,
+  });
   const { credentials, recipient } = target;
   const sendCaps = capabilitiesFor(target.conversation.channel);
   if (!sendCaps.outboundMedia) {

@@ -361,6 +361,7 @@ export const conversation = pgTable(
         "hostilidad",
         "manual_reply",
         "cita_agendada",
+        "borrar_datos",
       ],
     }),
     lastInboundAt: timestamp("last_inbound_at"),

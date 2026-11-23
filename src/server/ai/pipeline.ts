@@ -20,7 +20,7 @@ import {
   resolveStage,
   type AgentActionType,
 } from "@/server/ai/actions";
-import { matchesHandoffIntent } from "@/server/ai/handoff";
+import { applyHandoff, matchesHandoffIntent } from "@/server/ai/handoff";
 import { buildAgentSystemPrompt, renderKb } from "@/server/ai/prompts";
 import { renderCatalog, renderCatalogContent } from "@/server/catalog/prompt";
 import { rankFichas } from "@/server/knowledge/fichas";
@@ -715,25 +715,8 @@ function clearRetry(conversationId: string): void {
   providerRetries.delete(conversationId);
 }
 
-export async function applyHandoff(
-  conversationId: string,
-  organizationId: string,
-  reason: "cliente" | "modelo" | "error" | "ventana" | "cita_agendada"
-): Promise<void> {
-  const db = getDb();
-  const updated = await db
-    .update(schema.conversation)
-    .set({ handoffAt: new Date(), handoffReason: reason, updatedAt: new Date() })
-    .where(eq(schema.conversation.id, conversationId))
-    .returning();
-  if (!updated[0]) return;
-  publish(organizationId, {
-    type: "conversation.updated",
-    data: {
-      conversation: { id: conversationId, handoffReason: reason },
-    },
-  });
-}
+// 020: `applyHandoff` vive en `handoff.ts` (la ingesta lo usa sin ciclo de imports).
+export { applyHandoff };
 
 async function moveLeadToStage(
   organizationId: string,
