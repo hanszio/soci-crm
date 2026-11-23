@@ -60,6 +60,8 @@ const TRAS_NO = String.raw`(?<!\bno\s+(?:[^\s,;.:!?¿¡]+\s+){0,2})`;
 
 const LISTA = String.raw`(?:la|esa|esta|su|sus|tu|tus|el|ese|este)\s+(?:listas?|difusion|grupo|chat|envios|contactos|clientes|base de datos|bases de datos|registros|sistema)(?:\s+de\s+(?:difusion|distribucion|contactos|clientes))?`;
 
+const DE_LISTA = String.raw`(?: de (?:la lista|esa lista|esta lista|su lista|sus listas|los mensajes|sus mensajes|whatsapp|este (?:numero|chat|servicio|grupo)|el grupo|difusion|la difusion|aqui|aca|esto))?`;
+
 const OPT_OUT: readonly RegExp[] = [
   // «no me escribas / escriba / escriban», «no me contacten», «no me molesten»
   String.raw`\bno (?:me|nos) (?:escrib(?:as|a|an|ais)|contact(?:es|e|en|eis)|molest(?:es|e|en|eis))${CIERRE}`,
@@ -74,8 +76,11 @@ const OPT_OUT: readonly RegExp[] = [
   // «deja/deje/dejen de escribirme», «dejen de mandarme mensajes», «déjenme en paz»
   String.raw`\bdej(?:a|e|en|ad|ar|ais|eis) de (?:(?:escribir|contactar|molestar)(?:me|nos)|(?:mandar|enviar)(?:me|nos) ${OBJ_ENVIO})${CIERRE}`,
   String.raw`\bdej(?:a|e|en|ad)(?:me|nos) en paz${CIERRE}`,
-  // «dame/deme/denme de baja», «darme de baja», «me pueden dar de baja»
-  String.raw`${TRAS_NO}\b(?:dame|deme|denme|dennos|danos|dadme|darme|darnos|dar|den|des|doy|damos) de baja(?: de (?:la lista|esa lista|esta lista|su lista|sus listas|los mensajes|sus mensajes|whatsapp|este (?:numero|chat|servicio|grupo)|el grupo|difusion|la difusion|aqui|aca|esto))?${CIERRE}`,
+  // «dame/deme/denme de baja», «darme de baja», «me pueden dar de baja», «que me den de baja».
+  // «dar de baja» sin pronombre NO cuenta: es dar de baja un RUC, una factura o un trabajador.
+  String.raw`${TRAS_NO}\b(?:(?:dame|deme|denme|dennos|danos|dadme|darme|darnos)|(?:me|nos) (?:(?:pueden|puedes|puede|podrian|podrias|podria|quieren|quiere|vayan a|van a) )?(?:dar|den|des|doy|damos)) de baja${DE_LISTA}${CIERRE}`,
+  // Con objeto explícito de mensajería, el pronombre sobra: «dar de baja de la lista».
+  String.raw`${TRAS_NO}\b(?:dar|den|des|doy|damos) de baja de (?:la lista|esa lista|esta lista|su lista|sus listas|los mensajes|sus mensajes|whatsapp|este (?:numero|chat|grupo)|el grupo|difusion|la difusion)${CIERRE}`,
   // «sáquenme de la lista», «quítame de su lista de difusión», «bórrenme del grupo»
   String.raw`${TRAS_NO}\b(?:saqu\w*|sac(?:ar|a)|quit\w*|borr\w*|elimin\w*|retir\w*|remuev\w*)(?:me|nos) (?:de|del) ${LISTA}${CIERRE}`,
   String.raw`\b(?:saqu|quit|borr|elimin|retir)\w* mi (?:numero|telefono|contacto|celular|whatsapp) (?:de|del) ${LISTA}${CIERRE}`,
@@ -143,9 +148,14 @@ const BORRAR_DATOS: readonly RegExp[] = [
   String.raw`\bejerc\p{L}*\s+(?:mis\s+|mi\s+)?derechos?\s+(?:arco|de\s+(?:proteccion|privacidad)|sobre\s+mis\s+datos)`,
 ].map((p) => new RegExp(p, "u"));
 
+const PRETERITO = /\b(?:borré|eliminé|quité|saqué|suprimí|retiré|destruí)(?![\p{L}])/gu;
+
 /** El cliente pide que borren sus datos o ejerce su derecho de supresión. */
 export function asksDataDeletion(text: string): boolean {
-  const n = prepare(text);
+  if (typeof text !== "string" || text.length > MAX_LEN) return false;
+  // Pretérito en primera persona con tilde («borré mis datos»): cuenta un hecho, no una petición.
+  // Sin tilde («borre») es el imperativo de usted y sí cuenta. La tilde se pierde al normalizar.
+  const n = prepare(text.toLowerCase().normalize("NFC").replace(PRETERITO, "pasado"));
   if (n === null) return false;
   return BORRAR_DATOS.some((re) => re.test(n));
 }
