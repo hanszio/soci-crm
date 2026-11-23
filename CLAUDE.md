@@ -36,6 +36,7 @@ externas: el trabajo en segundo plano (agente, Laboratorio) es in-process.
 | Los canales opcionales (Instagram, Messenger; ADR-001) | `src/lib/channels.ts` (catálogo) · `src/server/channels/` (capacidades y bandera `CHANNELS`) · `src/server/instagram/` · `src/server/messenger/` · `src/server/zernio/` (transporte y firma de la API unificada, compartido) |
 | Campos/tablas | `src/lib/db/schema.ts` → `pnpm db:generate` → migración nueva en `drizzle/` |
 | El conocimiento documental (sitio web, textos largos; 019) | `src/server/knowledge/` — `sources.ts` (alta e indexado) · `crawl.ts`/`html.ts`/`ssrf.ts` (lectura de sitios) · `retrieve.ts` (búsqueda por turno) · `grade.ts`/`verify.ts` (Jev juzga fragmentos y respuestas) · medir con `pnpm rag:eval` antes de tocar umbrales |
+| Las reglas deterministas del turno (baja, borrado de datos, publicidad, revisión de la respuesta, turno fresco; 020) | `src/server/guard/` (`intents.ts`, `spam.ts`, `inbound.ts`, `log.ts`) · `src/server/ai/output-guard.ts` + `turn-guard.ts` · `src/server/contacts/privacy.ts` · modo por empresa en `agent_profile.guard_mode` (`off`/`shadow`/`on`) · medir con `pnpm guard:eval` antes de tocar una regla |
 | La ingesta/envío de mensajes | `src/server/inbox/` (ingest idempotente, send con guard de sandbox, ventana 24h) |
 | Cómo se identifica a un contacto | `src/server/inbox/identity.ts` (teléfono normalizado o `bsuid:<id>`) |
 | Conectar TU propio bot en vez del agente | `src/app/api/bot/*` + `src/server/bot/auth.ts` (X-API-Key) |

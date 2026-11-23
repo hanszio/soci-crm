@@ -133,6 +133,15 @@ La comprobación de turno fresco va **antes** de cualquier efecto. Para eso hay 
 | ¿Qué tablas referencian al contacto, y con qué `onDelete`? | `src/lib/db/schema.ts` |
 | ¿Qué comprueba ya `settings/whatsapp/test` y `settings/ai/test`? | Sus rutas; el diagnóstico las reutiliza |
 
+### Resultado de T00 (2026-11-22)
+
+- **Efectos antes de la entrega:** en el carril del LLM nada envía, agenda ni traspasa antes del bloque de agenda; lo único que escribe es `markDecision`. El atajo de «pide una persona» ocurre antes del LLM y no pasa por el turno fresco.
+- **Cola:** ante `"busy"` el poller reprograma el turno a los 3 s, así que un descarte por turno viejo no pierde el mensaje.
+- **`/api/contacts/[id]`:** solo tenía `GET` y `PATCH`; el borrado es nuevo.
+- **Tablas del contacto:** `lead`, `lead_stage_event`, `conversation` (→ `message`), `booking` y `ad_attribution` caen por cascada. `turn_decision`, `agent_job` y `media_asset` no: el borrado los quita de forma explícita, y de `media_asset` solo los adjuntos que no comparte con otro contacto.
+- **Plantillas:** no se envían por `inbox/send.ts` sino por `whatsapp/templates.ts`; el rechazo por baja se enganchó ahí.
+- **Audio y transcripción, diagnóstico:** sin verificar; son de los tramos C y D.
+
 ## Despliegue gradual
 
 1. Migración y código con `guard_mode = shadow` en todas las empresas. Baja y borrado **sí aplican desde el primer día** (son obligaciones, no optimizaciones); publicidad y guard de salida solo registran.
@@ -155,4 +164,20 @@ La comprobación de turno fresco va **antes** de cualquier efecto. Para eso hay 
 
 ## Medición (se completa al ejecutar)
 
-Pendiente. Aquí van los resultados de `pnpm guard:eval`: casos por detector, falsos positivos, falsos negativos y la decisión de encendido por regla.
+### Banco de casos (`pnpm guard:eval`, 2026-11-22)
+
+| Banco | Casos | Falsos positivos | Falsos negativos |
+|---|---|---|---|
+| Respuestas del agente | 127 | 1 de 77 (1,3 %; umbral 2 %) | 0 |
+| Mensajes entrantes | 128 | 0 de 68 | 0 |
+| Publicidad | 60 | 0 de 30 | 1 |
+
+Fallos conocidos, sin corregir a propósito:
+- «Su gerente de cuenta del banco la llamará…» se marca como `claims_handoff`: «gerente» está en la lista de personas del equipo.
+- Un anuncio de venta de seguidores con una sola señal no llega al umbral de publicidad.
+
+### Conversaciones reales
+
+Pendiente. Con `guard_mode = shadow` en una instancia con tráfico, `pnpm guard:eval --events` da los contadores por regla. La decisión de pasar cada empresa a `on` se toma con esos datos.
+
+Punto a vigilar en esa medición: `unbacked_amount` marca cifras de conocimiento general («el IGV es 18 %») si no están en el conocimiento del negocio.
