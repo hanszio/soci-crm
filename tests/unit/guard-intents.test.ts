@@ -583,3 +583,12 @@ describe("isCourtesyOnly — negativos", () => {
     expect(isCourtesyOnly("gracias ".repeat(300))).toBe(false);
   });
 });
+
+describe("asksOptOut — posesivo antes del objeto (020, medición)", () => {
+  it.each(["ya no quiero recibir sus ofertas", "No quiero recibir tus mensajes", "no deseo recibir más de sus promociones"])("%s → true", (t) => {
+    expect(asksOptOut(t)).toBe(true);
+  });
+  it.each(["no quiero recibir sus facturas por correo", "ya no quiero recibir sus visitas"])("%s → false", (t) => {
+    expect(asksOptOut(t)).toBe(false);
+  });
+});

@@ -85,7 +85,7 @@ const OPT_OUT: readonly RegExp[] = [
   String.raw`${TRAS_NO}\b(?:saqu\w*|sac(?:ar|a)|quit\w*|borr\w*|elimin\w*|retir\w*|remuev\w*)(?:me|nos) (?:de|del) ${LISTA}${CIERRE}`,
   String.raw`\b(?:saqu|quit|borr|elimin|retir)\w* mi (?:numero|telefono|contacto|celular|whatsapp) (?:de|del) ${LISTA}${CIERRE}`,
   // «no quiero recibir más mensajes», «ya no me interesa seguir recibiendo publicidad»
-  String.raw`\bno (?:quiero|queremos|deseo|necesito|quisiera|me interesa) (?:seguir |continuar )?(?:recibiendo|recibir) (?:(?:mas|ningun|ninguna) )?${OBJ_ENVIO}(?: (?:de|por) (?:ustedes|usted|ellos|esta empresa|este numero|whatsapp|aqui))?${CIERRE}`,
+  String.raw`\bno (?:quiero|queremos|deseo|necesito|quisiera|me interesa) (?:seguir |continuar )?(?:recibiendo|recibir) (?:(?:mas|ningun|ninguna|sus|tus|mas de sus|mas de tus) )?${OBJ_ENVIO}(?: (?:de|por) (?:ustedes|usted|ellos|esta empresa|este numero|whatsapp|aqui))?${CIERRE}`,
   String.raw`\bno (?:quiero|queremos|deseo) (?:mas|ningun|ninguna) (?:mensajes?|whatsapps?|wasaps?|publicidad|propaganda|promociones|ofertas|spam|informacion)${CIERRE}`,
   String.raw`\bno quiero saber nada (?:mas )?de (?:ustedes|usted|ellos|esta empresa)${CIERRE}`,
   // «no más mensajes», «basta de publicidad»
