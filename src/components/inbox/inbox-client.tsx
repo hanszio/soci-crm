@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { ChevronLeft, PanelRight } from "lucide-react";
+import { ChevronLeft, Megaphone, PanelRight } from "lucide-react";
 import { cn, formatPhone } from "@/lib/utils";
 import { ContactAvatar } from "@/components/avatar";
+import { Button } from "@/components/ui/button";
 import type { ConversationDto, MessageDto } from "@/lib/types";
 import { CHANNEL_LABEL, type Channel } from "@/lib/channels";
 import { ChannelBadge } from "@/components/channel-badge";
@@ -258,7 +259,11 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
   );
 
   const patchConversation = useCallback(
-    async (patch: { aiEnabled?: boolean; reactivate?: boolean }) => {
+    async (patch: {
+      aiEnabled?: boolean;
+      reactivate?: boolean;
+      spam?: false;
+    }) => {
       if (!selectedIdRef.current) return;
       await fetch(`/api/conversations/${selectedIdRef.current}`, {
         method: "PATCH",
@@ -345,6 +350,25 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
                 </button>
               )}
             </header>
+            {selected.spamAt && (
+              <div
+                data-testid="spam-notice"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-warning-soft bg-warning-tint px-4 py-2.5 text-[13px] text-warning-text"
+              >
+                <p className="flex items-center gap-1.5 font-medium">
+                  <Megaphone className="h-4 w-4 shrink-0" strokeWidth={1.7} />
+                  Marcada como publicidad. El agente no respondió.
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  data-testid="not-spam-button"
+                  onClick={() => void patchConversation({ spam: false })}
+                >
+                  No es publicidad
+                </Button>
+              </div>
+            )}
             <MessageThread messages={thread} />
             <Composer
               conversation={selected}
@@ -393,6 +417,13 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
               conversation={selected}
               refreshKey={detailRev}
               onPatchConversation={patchConversation}
+              onContactPurged={() => {
+                // El contacto ya no existe: se cierra el hilo y se refresca la lista.
+                setSelectedId(null);
+                setMessages([]);
+                void refetchConversations();
+              }}
+              onContactChanged={() => void refetchConversations()}
               onClose={() => togglePanel(false)}
             />
           </div>

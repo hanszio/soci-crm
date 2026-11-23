@@ -3,6 +3,44 @@ import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
 import { isWindowOpen, windowRemainingMs } from "@/server/inbox/window";
 import type { ConversationDto } from "@/lib/types";
+import { z } from "zod";
+
+/**
+ * 020 — Cuerpo aceptado por PATCH /api/conversations/[id]. `spam` solo admite
+ * `false` («No es publicidad»): marcar a mano como publicidad queda fuera.
+ */
+export const conversationPatchSchema = z.object({
+  aiEnabled: z.boolean().optional(),
+  reactivate: z.boolean().optional(),
+  markRead: z.boolean().optional(),
+  spam: z.literal(false).optional(),
+});
+export type ConversationPatch = z.infer<typeof conversationPatchSchema>;
+
+/**
+ * Columnas que cambia un PATCH. Pura (sin base) para poder probarla.
+ * `spam: false` limpia la marca y deja la exención: la conversación no
+ * vuelve a marcarse sola aunque llegue otro mensaje parecido.
+ */
+export function buildConversationSet(
+  patch: ConversationPatch,
+  now: Date = new Date()
+): Record<string, unknown> {
+  const set: Record<string, unknown> = { updatedAt: now };
+  if (patch.aiEnabled !== undefined) set.aiEnabled = patch.aiEnabled;
+  if (patch.reactivate) {
+    set.handoffAt = null;
+    set.handoffReason = null;
+    set.aiEnabled = patch.aiEnabled ?? true;
+  }
+  if (patch.markRead) set.unreadCount = 0;
+  if (patch.spam === false) {
+    set.spamAt = null;
+    set.spamRule = null;
+    set.spamExempt = true;
+  }
+  return set;
+}
 
 export async function listConversations(
   organizationId: string,
@@ -106,8 +144,15 @@ export function serializeConversation(
   return {
     id: c.id,
     channel: c.channel,
-    contact: { id: contact.id, name: contact.name, phone: contact.phone },
+    contact: {
+      id: contact.id,
+      name: contact.name,
+      phone: contact.phone,
+      optedOutAt: contact.optedOutAt?.toISOString() ?? null,
+    },
     stageName,
+    spamAt: c.spamAt?.toISOString() ?? null,
+    spamRule: c.spamRule,
     aiEnabled: c.aiEnabled,
     handoffAt: c.handoffAt?.toISOString() ?? null,
     handoffReason: c.handoffReason,
@@ -123,17 +168,10 @@ export function serializeConversation(
 export async function updateConversation(
   organizationId: string,
   conversationId: string,
-  patch: { aiEnabled?: boolean; reactivate?: boolean; markRead?: boolean }
+  patch: ConversationPatch
 ) {
   const db = getDb();
-  const set: Record<string, unknown> = { updatedAt: new Date() };
-  if (patch.aiEnabled !== undefined) set.aiEnabled = patch.aiEnabled;
-  if (patch.reactivate) {
-    set.handoffAt = null;
-    set.handoffReason = null;
-    set.aiEnabled = patch.aiEnabled ?? true;
-  }
-  if (patch.markRead) set.unreadCount = 0;
+  const set = buildConversationSet(patch);
 
   const updated = await db
     .update(schema.conversation)

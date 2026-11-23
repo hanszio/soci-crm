@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Check, ChevronRight, Sparkles, UserRound } from "lucide-react";
+import { BellOff, Check, ChevronRight, Sparkles, UserRound } from "lucide-react";
 import type {
   ConversationDto,
   FichaDto,
@@ -14,6 +14,7 @@ import { ContactAvatar } from "@/components/avatar";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { FichaPanel } from "@/components/ficha-panel";
+import { ContactDataSection } from "./contact-data-section";
 
 const HANDOFF_LABELS: Record<string, string> = {
   cliente: "El cliente pidió un humano",
@@ -29,6 +30,8 @@ export function ContactPanel({
   conversation,
   refreshKey = 0,
   onPatchConversation,
+  onContactPurged,
+  onContactChanged,
   onClose,
 }: {
   conversation: ConversationDto;
@@ -38,6 +41,10 @@ export function ContactPanel({
     aiEnabled?: boolean;
     reactivate?: boolean;
   }) => Promise<void>;
+  /** 020: el contacto se borró; cerrar la conversación y refrescar la lista. */
+  onContactPurged: () => void;
+  /** 020: cambió la baja del contacto; refrescar la lista. */
+  onContactChanged: () => void;
   onClose: () => void;
 }) {
   const [notes, setNotes] = useState("");
@@ -51,6 +58,11 @@ export function ContactPanel({
   // cuando el agente aún no se ha configurado/encendido.
   const [agentEnabled, setAgentEnabled] = useState(false);
   const [aiConfigured, setAiConfigured] = useState(false);
+  // Rol de la sesión (lo devuelve /api/agent/profile): «Datos del contacto»
+  // es solo para owner y admin.
+  const [role, setRole] = useState<string | null>(null);
+  const [optOutBusy, setOptOutBusy] = useState(false);
+  const [optOutError, setOptOutError] = useState<string | null>(null);
 
   const contactId = conversation.contact.id;
 
@@ -76,6 +88,7 @@ export function ContactPanel({
     if (stagesRes) setStages(stagesRes.stages);
     setAgentEnabled(Boolean(agentRes?.profile?.enabled));
     setAiConfigured(Boolean(agentRes?.aiConfigured));
+    setRole(typeof agentRes?.role === "string" ? agentRes.role : null);
     setNotesLoaded(true);
   }, [contactId]);
 
@@ -149,6 +162,25 @@ export function ContactPanel({
     setSavingNotes(false);
   }
 
+  async function setOptOut(optedOut: boolean) {
+    if (optOutBusy) return;
+    setOptOutBusy(true);
+    setOptOutError(null);
+    const res = await fetch(`/api/contacts/${contactId}/opt-out`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ optedOut }),
+    }).catch(() => null);
+    setOptOutBusy(false);
+    if (!res?.ok) {
+      setOptOutError("No se pudo cambiar la baja del contacto");
+      return;
+    }
+    onContactChanged();
+  }
+
+  const optedOutAt = conversation.contact.optedOutAt;
+  const canManageData = role === "owner" || role === "admin";
   const currentIndex = stages.findIndex((s) => s.id === currentStageId);
 
   return (
@@ -182,6 +214,49 @@ export function ContactPanel({
               </p>
             </div>
           </div>
+
+          {optedOutAt ? (
+            <div className="mt-3 rounded-md border border-warning-soft bg-warning-tint p-3">
+              <p
+                data-testid="contact-opted-out"
+                className="flex items-center gap-1.5 text-[13px] font-medium text-warning-text"
+              >
+                <BellOff className="h-4 w-4" strokeWidth={1.7} /> Pidió no recibir
+                mensajes
+              </p>
+              <p className="mt-1 text-xs text-warning-text opacity-80">
+                Desde el{" "}
+                {new Date(optedOutAt).toLocaleDateString("es-MX", {
+                  day: "numeric",
+                  month: "long",
+                  year: "numeric",
+                })}
+                . El agente y las plantillas no le escriben.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                data-testid="contact-opt-out-toggle"
+                className="mt-2 w-full"
+                disabled={optOutBusy}
+                onClick={() => void setOptOut(false)}
+              >
+                Quitar baja
+              </Button>
+            </div>
+          ) : (
+            <button
+              data-testid="contact-opt-out-toggle"
+              disabled={optOutBusy}
+              onClick={() => void setOptOut(true)}
+              className="mt-3 text-xs text-text-3 underline-offset-2 hover:text-foreground hover:underline disabled:opacity-50"
+            >
+              Marcar baja
+            </button>
+          )}
+          {optOutError && (
+            <p className="mt-1 text-xs text-destructive">{optOutError}</p>
+          )}
 
           {conversation.handoffAt && (
             <div className="mt-3 rounded-md border border-warning-soft bg-warning-tint p-3">
@@ -313,6 +388,14 @@ export function ContactPanel({
         {/* Ficha: lo que se SABE del lead. Va antes de Notas —lo que alguien
             OPINA— porque es lo que se consulta a mitad de una conversación. */}
         <FichaPanel ficha={ficha} onSave={saveFicha} />
+
+        {canManageData && (
+          <ContactDataSection
+            contactId={contactId}
+            contactName={conversation.contact.name}
+            onPurged={onContactPurged}
+          />
+        )}
 
         {/* Notas */}
         <section className="p-4">

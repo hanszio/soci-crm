@@ -74,7 +74,7 @@ export function ConversationList({
   onSeeded: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"all" | "unread">("all");
+  const [filter, setFilter] = useState<"all" | "unread" | "spam">("all");
   const [stage, setStage] = useState<string>("all");
   const [inbox, setInbox] = useState<Channel | "all">("all");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -97,13 +97,15 @@ export function ConversationList({
   // miraba el preview, y como el agente nombra al dueño en sus propios
   // mensajes, buscar ese nombre devolvía media bandeja. Encima era una
   // búsqueda de mensajes a medias: solo el último de cada hilo, no el historial.
-  const searched = conversations.filter(
-    (c) =>
-      matchesQuery(query, {
-        text: [c.contact.name],
-        phone: c.contact.phone,
-      }) && (stage === "all" || c.stageName === stage)
-  );
+  const matches = (c: ConversationDto) =>
+    matchesQuery(query, {
+      text: [c.contact.name],
+      phone: c.contact.phone,
+    }) && (stage === "all" || c.stageName === stage);
+  // 020: la publicidad no se mezcla con la bandeja normal ni suma a sus
+  // contadores; vive aparte en su propio filtro.
+  const searched = conversations.filter((c) => !c.spamAt && matches(c));
+  const spamSearched = conversations.filter((c) => c.spamAt && matches(c));
   // La bandeja elegida es el filtro de AFUERA: "Todas" y "No leídas" cuentan
   // dentro de ella, no sobre la suma de los dos canales.
   const inInbox =
@@ -111,8 +113,20 @@ export function ConversationList({
   const inboxCount = (ch: Channel) =>
     searched.filter((c) => c.channel === ch).length;
   const unreadCount = inInbox.filter((c) => c.unreadCount > 0).length;
+  const spamInInbox =
+    inbox === "all"
+      ? spamSearched
+      : spamSearched.filter((c) => c.channel === inbox);
+  const totalSpam = conversations.filter((c) => c.spamAt).length;
+  // Si ya no queda publicidad (p. ej. tras «No es publicidad»), el filtro
+  // vuelve solo a «Todas» en vez de dejar una lista vacía sin salida.
+  const activeFilter = filter === "spam" && totalSpam === 0 ? "all" : filter;
   const visible =
-    filter === "unread" ? inInbox.filter((c) => c.unreadCount > 0) : inInbox;
+    activeFilter === "spam"
+      ? spamInInbox
+      : activeFilter === "unread"
+        ? inInbox.filter((c) => c.unreadCount > 0)
+        : inInbox;
   // Con un solo canal encendido no hay bandejas que distinguir: ni marca en
   // los renglones ni filtro. La pantalla queda exactamente como antes de 014.
   const multiChannel = channels.length > 1;
@@ -134,7 +148,9 @@ export function ConversationList({
       <header className="border-b px-4 pb-3 pt-4">
         <div className="mb-3 flex items-center gap-2">
           <h2 className="text-[17px] font-bold tracking-tight">Bandeja</h2>
-          <span className="font-mono text-[12px] text-text-3">{conversations.length}</span>
+          <span className="font-mono text-[12px] text-text-3">
+            {conversations.length - totalSpam}
+          </span>
           {multiChannel && (
             <div className="ml-auto flex items-center gap-1">
               {channels.map((ch) => {
@@ -195,14 +211,19 @@ export function ConversationList({
           [
             { id: "all", label: "Todas", count: inInbox.length },
             { id: "unread", label: "No leídas", count: unreadCount },
-          ] as const
+            // Solo aparece si hay al menos una conversación de publicidad.
+            ...(totalSpam > 0
+              ? [{ id: "spam", label: "Publicidad", count: spamInInbox.length }]
+              : []),
+          ] as { id: "all" | "unread" | "spam"; label: string; count: number }[]
         ).map((f) => (
           <button
             key={f.id}
+            data-testid={f.id === "spam" ? "filter-spam" : `filter-${f.id}`}
             onClick={() => setFilter(f.id)}
             className={cn(
               "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-[5px] text-[12.5px] font-semibold transition-colors",
-              filter === f.id
+              activeFilter === f.id
                 ? "border-brand bg-brand text-brand-fg"
                 : "border-border-strong bg-background text-text-2 hover:border-text-3"
             )}
@@ -211,7 +232,7 @@ export function ConversationList({
             <span
               className={cn(
                 "rounded-full px-1.5 text-[11px]",
-                filter === f.id ? "bg-brand-veil" : "bg-secondary text-text-3"
+                activeFilter === f.id ? "bg-brand-veil" : "bg-secondary text-text-3"
               )}
             >
               {f.count}
