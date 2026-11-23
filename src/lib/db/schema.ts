@@ -133,6 +133,9 @@ export const contact = pgTable(
     waIdentity: text("wa_identity").notNull(),
     /** Teléfono como ATRIBUTO opcional (003): falta en contactos BSUID. */
     phone: text("phone"),
+    /** 020: baja pedida por el cliente (o marcada a mano). Nulo = sin baja. */
+    optedOutAt: timestamp("opted_out_at"),
+    optedOutSource: text("opted_out_source", { enum: ["cliente", "manual"] }),
     /** Business-Scoped User ID si se conoce (003). */
     waUserId: text("wa_user_id"),
     name: text("name").notNull(),
@@ -340,6 +343,11 @@ export const conversation = pgTable(
      */
     channelThreadRef: text("channel_thread_ref"),
     aiEnabled: boolean("ai_enabled").notNull().default(true),
+    /** 020: conversación marcada como publicidad masiva y la regla que la marcó. */
+    spamAt: timestamp("spam_at"),
+    spamRule: text("spam_rule", { enum: ["masivo", "rafaga", "contenido"] }),
+    /** 020: el dueño la declaró legítima; el detector ya no la vuelve a marcar. */
+    spamExempt: boolean("spam_exempt").notNull().default(false),
     handoffAt: timestamp("handoff_at"),
     handoffReason: text("handoff_reason", {
       // 008: manual_reply = el dueño respondió desde la app del teléfono.
@@ -392,6 +400,9 @@ export const message = pgTable(
       .default("pending"),
     error: text("error"),
     aiGenerated: boolean("ai_generated").notNull().default(false),
+    /** 020: transcripción de una nota de voz y cómo salió. */
+    transcript: text("transcript"),
+    transcriptStatus: text("transcript_status", { enum: ["ok", "failed", "skipped"] }),
     /**
      * 008 — Origen del saliente: IA (bot), operador del CRM, manual desde la
      * app de WhatsApp Business del teléfono (echo), o plantilla. En entrantes
@@ -597,6 +608,12 @@ export const agentProfile = pgTable(
     escalationMode: text("escalation_mode", { enum: ["cita", "humano"] })
       .notNull()
       .default("cita"),
+    /** 020: reglas deterministas del turno. `shadow` registra sin aplicar. */
+    guardMode: text("guard_mode", { enum: ["off", "shadow", "on"] })
+      .notNull()
+      .default("shadow"),
+    allowedDomains: jsonb("allowed_domains").$type<string[]>().notNull().default([]),
+    maxReplyChars: integer("max_reply_chars").notNull().default(900),
     /**
      * Jev (TypeSafe) en el turno: `off` no se consulta; `shadow` decide y se
      * registra pero responde el LLM; `on` responde directo cuando su confianza
@@ -1189,3 +1206,4 @@ export const agentJob = pgTable(
       .where(sql`${t.status} = 'queued'`),
   ]
 );
+export * from "./schema/guard";

@@ -42,6 +42,8 @@ const prefixes = {
   // 019 — conocimiento documental
   knowledgeSource: "ks",
   knowledgeChunk: "kc",
+  // 020 — reglas deterministas
+  guardEvent: "ge",
 } as const;
 
 export type IdKind = keyof typeof prefixes;
