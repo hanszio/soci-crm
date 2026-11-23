@@ -275,7 +275,8 @@ export async function purgeContact(
     }
   }
 
-  // 3. Adjuntos: archivos del disco y filas.
+  // 3. Adjuntos: solo los que referencian únicamente mensajes de este
+  //    contacto (una imagen de catálogo o un reenvío puede compartir fila).
   const messages = convIds.length
     ? await db
         .select({ mediaAssetId: schema.message.mediaAssetId })
@@ -288,34 +289,37 @@ export async function purgeContact(
           )
         )
     : [];
-  const mediaIds = [
+  const candidateIds = [
     ...new Set(
       messages.map((m) => m.mediaAssetId).filter((v): v is string => !!v)
     ),
   ];
-  for (const assetId of mediaIds) {
-    try {
-      await unlink(mediaFilePath(organizationId, assetId));
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-        console.warn("[privacidad] no se pudo borrar un archivo de adjunto");
-      }
-    }
-  }
-  if (mediaIds.length) {
-    await db
-      .delete(schema.mediaAsset)
-      .where(
-        scoped(
-          schema.mediaAsset.organizationId,
-          organizationId,
-          inArray(schema.mediaAsset.id, mediaIds)
+  const own = new Set(convIds);
+  const referencedElsewhere = candidateIds.length
+    ? await db
+        .select({
+          conversationId: schema.message.conversationId,
+          mediaAssetId: schema.message.mediaAssetId,
+        })
+        .from(schema.message)
+        .where(
+          scoped(
+            schema.message.organizationId,
+            organizationId,
+            inArray(schema.message.mediaAssetId, candidateIds)
+          )
         )
-      );
-  }
+    : [];
+  const shared = new Set(
+    referencedElsewhere
+      .filter((m) => !own.has(m.conversationId))
+      .map((m) => m.mediaAssetId)
+  );
+  const mediaIds = candidateIds.filter((id) => !shared.has(id));
 
-  // 4. El contacto cae con todo lo que cuelga de él; lo que no tiene llave
-  //    foránea (decisiones del turno y trabajos) se borra aquí mismo.
+  // 4. Una sola transacción: el contacto cae con todo lo que cuelga de él; lo
+  //    que no tiene llave foránea (decisiones del turno, trabajos) y los
+  //    adjuntos propios se borran aquí mismo.
   await db.transaction(async (tx) => {
     if (convIds.length) {
       await tx
@@ -346,7 +350,29 @@ export async function purgeContact(
           eq(schema.contact.id, contactId)
         )
       );
+    if (mediaIds.length) {
+      await tx
+        .delete(schema.mediaAsset)
+        .where(
+          scoped(
+            schema.mediaAsset.organizationId,
+            organizationId,
+            inArray(schema.mediaAsset.id, mediaIds)
+          )
+        );
+    }
   });
+
+  // Archivos del disco: solo DESPUÉS de que la transacción confirmó.
+  for (const assetId of mediaIds) {
+    try {
+      await unlink(mediaFilePath(organizationId, assetId));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+        console.warn("[privacidad] no se pudo borrar un archivo de adjunto");
+      }
+    }
+  }
 
   const result: PurgeResult = {
     conversations: convIds.length,

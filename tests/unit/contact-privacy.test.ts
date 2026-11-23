@@ -211,6 +211,23 @@ describe("privacidad del contacto", () => {
     expect(cancelBooking).toHaveBeenCalledWith({ organizationId: "org_1", bookingId: "bk_a" });
   });
 
+  it("un adjunto compartido con otro contacto sobrevive (fila y archivo)", async () => {
+    tables.message!.push({ id: "m3_b", organizationId: "org_1", conversationId: "cv_b", mediaAssetId: "ma_a" });
+    const res = await purgeContact("org_1", "ct_a");
+    expect(res?.media).toBe(0);
+    expect(tables.mediaAsset!.map((r) => r.id).sort()).toEqual(["ma_a", "ma_b"]);
+    expect(unlink).not.toHaveBeenCalled();
+    expect(tables.contact!.map((r) => r.id)).toEqual(["ct_b"]);
+  });
+
+  it("si la transacción falla no se borra ningún archivo", async () => {
+    const spy = vi.spyOn(db, "transaction").mockRejectedValueOnce(new Error("tx caída"));
+    await expect(purgeContact("org_1", "ct_a")).rejects.toThrow("tx caída");
+    expect(unlink).not.toHaveBeenCalled();
+    expect(logGuardEvent).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
   it("registra el evento sin datos personales", async () => {
     await purgeContact("org_1", "ct_a");
     expect(logGuardEvent).toHaveBeenCalledWith({
