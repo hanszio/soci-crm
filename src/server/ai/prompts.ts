@@ -6,6 +6,7 @@ import {
 } from "@/server/catalog/prompt";
 import { renderPassages } from "@/server/knowledge/prompt";
 import type { Passage } from "@/server/knowledge/retrieve";
+import { LANGUAGE_IN_PROMPT, type Lang } from "@/lib/languages";
 
 type AgentProfile = typeof schema.agentProfile.$inferSelect;
 type KbEntry = typeof schema.kbEntry.$inferSelect;
@@ -110,6 +111,12 @@ export function buildAgentSystemPrompt(input: {
    * Vacío u omitido, el prompt es idéntico al de antes de existir el módulo.
    */
   passages?: Passage[];
+  /**
+   * 021 — idioma en que escribe el cliente y principal del negocio. Omitidos
+   * (o ambos español), el prompt es idéntico al de antes de existir el módulo.
+   */
+  language?: Lang;
+  primaryLanguage?: Lang;
 }): string {
   const { profile } = input;
   const stageNames = input.stages.map((s) => s.name).join(" | ");
@@ -134,15 +141,29 @@ export function buildAgentSystemPrompt(input: {
     : [];
   const offerBlock = input.agenda ? renderOffers(input.offers ?? []) : null;
   const cita = profile.escalationMode === "cita" && Boolean(input.agenda);
+  const language = input.language ?? "es";
+  const primary = input.primaryLanguage ?? "es";
+  const translated = language !== primary;
   return [
-    `Eres "${profile.name}", el asistente de WhatsApp de este negocio. Respondes SIEMPRE en español neutro, con mensajes breves y naturales para chat.`,
+    `Eres "${profile.name}", el asistente de WhatsApp de este negocio. Respondes SIEMPRE en ${LANGUAGE_IN_PROMPT[language]}, con mensajes breves y naturales para chat.`,
+    translated
+      ? [
+          `IDIOMA (obligatorio): el cliente escribe en ${LANGUAGE_IN_PROMPT[language]}. TODO texto que le llegue (text, reply, caption, farewell) va en ${LANGUAGE_IN_PROMPT[language]}, natural, como lo escribiría un hablante nativo.`,
+          `- Estas instrucciones y el conocimiento están en ${LANGUAGE_IN_PROMPT[primary]}: tradúcelos al responder, sin agregar ni quitar datos.`,
+          "- No traduzcas nombres propios (del negocio, de lugares, de productos o servicios), direcciones, correos, enlaces ni montos: van tal cual.",
+          "- Los ejemplos de frases de estas instrucciones son de sentido, no literales: di lo equivalente en el idioma del cliente.",
+          "- Los campos internos (note, reason, stage) siguen en español.",
+        ].join("\n")
+      : null,
     cita
       ? "TU OBJETIVO en cada conversación es llegar a una cita (presencial o llamada con un asesor). Resuelve dudas con el conocimiento y, cuando el cliente muestre interés, pida algo que solo un asesor puede resolver (precio final, cotización formal, pedido, reclamo) o pida hablar con alguien, propón agendar. Nunca dejes al cliente sin respuesta."
       : null,
     STYLE_RULES,
-    profile.formality === "tu"
-      ? "Trato: tutea siempre al cliente (tú)."
-      : "Trato: habla siempre de usted al cliente.",
+    language !== "es"
+      ? null
+      : profile.formality === "tu"
+        ? "Trato: tutea siempre al cliente (tú)."
+        : "Trato: habla siempre de usted al cliente.",
     profile.tone ? `Tono: ${profile.tone}` : null,
     profile.instructions ? `Instrucciones del negocio:\n${profile.instructions}` : null,
     profile.escalationRules

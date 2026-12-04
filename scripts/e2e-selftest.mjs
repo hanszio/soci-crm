@@ -985,6 +985,7 @@ async function main() {
   await agendaChecks();
   await atribucionChecks();
   await reglasChecks();
+  await idiomasChecks();
 
   console.log(`\n===== ${checks - failures}/${checks} checks OK, ${failures} fallos =====`);
   process.exit(failures > 0 ? 1 : 0);
@@ -2617,4 +2618,129 @@ async function reglasBlock() {
 
   // Limpieza: la empresa del bloque queda con el agente apagado.
   await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ enabled: false, guardMode: "shadow", jevMode: "off" }) });
+}
+
+/* ============================================================
+ * 021 — Idiomas del agente (tests/e2e/us-idiomas.md)
+ *
+ * Empresa propia que atiende en español, inglés y portugués: el saludo y las
+ * frases fijas salen en el idioma del cliente; una empresa que no marcó
+ * idiomas sigue contestando en español, como antes.
+ * ============================================================ */
+
+async function idiomasChecks() {
+  console.log("\n== 021: idiomas — empresa propia ==");
+  const OWNER = { email: "idiomas-e2e@vocero.test", password: "password-e2e-123" };
+  const mainCookie = cookie;
+  const created = await api("/api/platform/organizations", {
+    method: "POST",
+    body: JSON.stringify({ name: "Idiomas E2E", ownerEmail: OWNER.email, ownerPassword: OWNER.password, ownerName: "Dueña Idiomas" }),
+  });
+  ok("la empresa propia del bloque se crea (201)", created.res.status === 201, JSON.stringify(created.json));
+  cookie = "";
+  const login = await api("/api/auth/sign-in/email", { method: "POST", body: JSON.stringify(OWNER) });
+  ok("su dueña inicia sesión", login.res.ok && cookie !== "", `status=${login.res.status}`);
+  if (!login.res.ok) {
+    cookie = mainCookie;
+    return;
+  }
+  try {
+    await idiomasBlock();
+  } finally {
+    cookie = mainCookie;
+  }
+}
+
+async function idiomasBlock() {
+  const IPN = "PN-E2E-IDIOMAS";
+  const RUN = Date.now().toString(36);
+  let n = 0;
+  const conn = await api("/api/settings/whatsapp", {
+    method: "PUT",
+    body: JSON.stringify({ wabaId: "WABA-E2E-IDIOMAS", phoneNumberId: IPN, token: "tok-idiomas-e2e" }),
+  });
+  ok("conexión WhatsApp propia del bloque", conn.res.ok, JSON.stringify(conn.json));
+
+  const tail = (from) => from.slice(-10);
+  async function textsTo(from) {
+    const outbox = (await (await fetch(`${BASE}/api/dev/wa-mock/outbox`)).json()).outbox ?? [];
+    return outbox.filter((e) => String(e.to).endsWith(tail(from)) && e.type === "text").map((e) => e.body?.text?.body ?? "");
+  }
+  async function say(from, text, tries = 60) {
+    const before = (await textsTo(from)).length;
+    await api("/api/dev/wa-mock/inbound", {
+      method: "POST",
+      body: JSON.stringify({ phoneNumberId: IPN, from, name: "Lead Idiomas", text, waMessageId: `wamid.e2e.021.${RUN}.${n++}` }),
+    });
+    for (let i = 0; i < tries; i++) {
+      await sleep(500);
+      const t = await textsTo(from);
+      if (t.length > before) return t[t.length - 1];
+    }
+    return null;
+  }
+  const tel = (d) => `5215599${String(Date.now()).slice(-4)}${d}`;
+  const SALUDO = "¡Hola! Soy Leo, de Idiomas E2E";
+
+  const perfil0 = (await api("/api/agent/profile")).json?.profile;
+  ok("una empresa nueva atiende solo en español", JSON.stringify(perfil0?.languages) === '["es"]', JSON.stringify(perfil0?.languages));
+
+  // Respuestas inmediatas y sin agenda de por medio: lo que se mide es el idioma.
+  const base = { enabled: true, name: "Leo", greeting: SALUDO, escalationMode: "humano", delayMinSec: 0, delayMaxSec: 0, jevMode: "off", guardMode: "on" };
+  ok("perfil base guardado", (await api("/api/agent/profile", { method: "PUT", body: JSON.stringify(base) })).res.ok);
+
+  console.log("\n== 021: sin idiomas marcados nada cambia ==");
+  const soloEs = await say(tel("1"), "Hi, I'd like information about your services please");
+  ok("a un mensaje en inglés le contesta con el saludo del negocio, en español", typeof soloEs === "string" && soloEs.startsWith(SALUDO), JSON.stringify(soloEs));
+
+  console.log("\n== 021: configurar los idiomas ==");
+  const invalido = await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ languages: ["es", "fr"] }) });
+  ok("un idioma que no existe se rechaza (4xx)", invalido.res.status >= 400 && invalido.res.status < 500, `status=${invalido.res.status}`);
+  const repetido = await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ languages: ["es", "es"] }) });
+  ok("idiomas repetidos se rechazan (4xx)", repetido.res.status >= 400 && repetido.res.status < 500, `status=${repetido.res.status}`);
+  const vacio = await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ languages: [] }) });
+  ok("una lista vacía se rechaza (4xx)", vacio.res.status >= 400 && vacio.res.status < 500, `status=${vacio.res.status}`);
+  const guardado = await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ languages: ["es", "en", "pt"] }) });
+  const perfil1 = (await api("/api/agent/profile")).json?.profile;
+  ok("se guardan español (principal), inglés y portugués", guardado.res.ok && JSON.stringify(perfil1?.languages) === '["es","en","pt"]', JSON.stringify(perfil1?.languages));
+
+  console.log("\n== 021: el saludo sale en el idioma del cliente ==");
+  const EN = tel("2");
+  const en1 = await say(EN, "Hi, I'd like information about your services for 2 people");
+  ok("inglés: saluda en inglés con el nombre del agente y del negocio", typeof en1 === "string" && /^(Hi|Hello)/.test(en1) && en1.includes("Leo") && en1.includes("Idiomas E2E") && !en1.includes("¡Hola!"), JSON.stringify(en1));
+  const PT = tel("3");
+  const pt1 = await say(PT, "Olá, gostaria de informações sobre os serviços para 3 pessoas");
+  ok("portugués: saluda en portugués", typeof pt1 === "string" && /^(Olá|Oi)/.test(pt1) && pt1.includes("Leo") && !pt1.includes("¡Hola!"), JSON.stringify(pt1));
+  const ES = tel("4");
+  const es1 = await say(ES, "Hola, quiero información de sus servicios para 2 personas");
+  ok("español: el saludo que escribió el negocio, intacto", typeof es1 === "string" && es1.startsWith(SALUDO), JSON.stringify(es1));
+
+  console.log("\n== 021: las frases fijas siguen al idioma (y el idioma es pegajoso) ==");
+  // «ok» no dice idioma: la conversación ya quedó en inglés y la frase fija lo respeta.
+  await say(EN, "ok");
+  const enHumano = await say(EN, "Can I talk to a human please?");
+  ok("inglés: pedir una persona responde la frase de traspaso en inglés", typeof enHumano === "string" && /advisor|team/i.test(enHumano) && !/asesor|equipo/i.test(enHumano), JSON.stringify(enHumano));
+  const ptHumano = await say(PT, "Quero falar com um atendente");
+  ok("portugués: pedir una persona responde la frase de traspaso en portugués", typeof ptHumano === "string" && /consultor|equipe/i.test(ptHumano), JSON.stringify(ptHumano));
+  const esHumano = await say(ES, "quiero hablar con un asesor");
+  ok("español: la frase de traspaso de siempre", typeof esHumano === "string" && /asesor|equipo|persona/i.test(esHumano), JSON.stringify(esHumano));
+  const convs = (await api("/api/conversations")).json?.conversations ?? [];
+  const convEn = convs.find((c) => (c.contact.phone ?? "").endsWith(tail(EN)));
+  ok("la conversación en inglés quedó en manos de una persona", Boolean(convEn?.handoffAt), JSON.stringify(convEn?.handoffAt));
+
+  console.log("\n== 021: camino infeliz — la baja en otro idioma ==");
+  const BAJA = tel("5");
+  await say(BAJA, "Hello, do you have availability in August?");
+  const baja = await say(BAJA, "Please stop messaging me");
+  ok("la baja en inglés se confirma en inglés", typeof baja === "string" && /messages/i.test(baja) && !/mensajes/i.test(baja), JSON.stringify(baja));
+  const despues = await (async () => {
+    const before = (await textsTo(BAJA)).length;
+    await api("/api/dev/wa-mock/inbound", {
+      method: "POST",
+      body: JSON.stringify({ phoneNumberId: IPN, from: BAJA, name: "Lead Idiomas", text: "ok", waMessageId: `wamid.e2e.021.${RUN}.${n++}` }),
+    });
+    await sleep(4000);
+    return (await textsTo(BAJA)).slice(before);
+  })();
+  ok("tras la baja el agente ya no le escribe", despues.length === 0, JSON.stringify(despues));
 }

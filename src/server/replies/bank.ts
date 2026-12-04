@@ -9,6 +9,7 @@ import {
   type Formality,
   type ReplyKey,
 } from "@/server/replies/keys";
+import type { Lang } from "@/lib/languages";
 
 export type ReplyVariant = typeof schema.replyVariant.$inferSelect;
 export type Slots = { agente?: string; negocio?: string; horario?: string; direccion?: string };
@@ -35,9 +36,10 @@ export function makeSay(
   formality: Formality,
   usedTexts: string[],
   baseSlots: Slots = {},
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  language: Lang = "es"
 ): Say {
-  const defaults = defaultVariants(formality);
+  const defaults = defaultVariants(formality, language);
   const used = [...usedTexts];
   return (key, slots) => {
     const own = variants[key];
@@ -60,7 +62,17 @@ export async function loadSay(input: {
   formality: Formality;
   usedTexts: string[];
   slots: Slots;
+  /**
+   * 021 — idioma del turno y principal del negocio. Las frases propias están
+   * escritas en el principal: en otro idioma hablan las de fábrica.
+   */
+  language?: Lang;
+  primaryLanguage?: Lang;
 }): Promise<Say> {
+  const language = input.language ?? "es";
+  if (language !== (input.primaryLanguage ?? "es")) {
+    return makeSay({}, input.formality, input.usedTexts, input.slots, Math.random, language);
+  }
   let rows: { key: string; text: string }[] = [];
   try {
     rows = await getDb()
@@ -78,7 +90,7 @@ export async function loadSay(input: {
     if (!isReplyKey(r.key)) continue;
     (own[r.key] ??= []).push(r.text);
   }
-  return makeSay(own, input.formality, input.usedTexts, input.slots);
+  return makeSay(own, input.formality, input.usedTexts, input.slots, Math.random, language);
 }
 
 export { REPLY_KEYS };

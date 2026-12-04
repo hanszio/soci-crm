@@ -1,3 +1,4 @@
+import type { Lang } from "@/lib/languages";
 import type { AgentActionType } from "@/server/ai/actions";
 
 /**
@@ -101,6 +102,28 @@ export function pickGreeting(
   return all[Math.min(all.length - 1, Math.floor(rng() * all.length))] ?? null;
 }
 
+/**
+ * 021 — Saludo de fábrica para un idioma que no es el principal del negocio:
+ * el campo `greeting` está escrito en el principal y no se traduce solo.
+ */
+const GREETINGS: Record<Lang, string[]> = {
+  es: ["¡Hola! Soy {agente}, de {negocio}", "Hola, ¿qué tal? Te saluda {agente}, de {negocio}", "¡Hola! Te atiende {agente}, del equipo de {negocio}"],
+  en: ["Hi! I'm {agente} from {negocio}", "Hello! This is {agente} from {negocio}", "Hi there! {agente} here, from the {negocio} team"],
+  pt: ["Olá! Sou {agente}, da {negocio}", "Oi, tudo bem? Aqui é {agente}, da {negocio}", "Olá! Quem fala é {agente}, da equipe {negocio}"],
+};
+
+export function pickGreetingFor(
+  input: { raw: string | null | undefined; language: Lang; primary: Lang; agent: string; business: string },
+  rng: () => number = Math.random
+): string | null {
+  if (input.language === input.primary) return pickGreeting(input.raw, rng);
+  // Sin saludo configurado el negocio eligió no saludar: tampoco en otro idioma.
+  if (greetingVariants(input.raw).length === 0) return null;
+  const all = GREETINGS[input.language];
+  const chosen = all[Math.min(all.length - 1, Math.floor(rng() * all.length))]!;
+  return chosen.replace(/\{agente\}/g, input.agent).replace(/\{negocio\}/g, input.business);
+}
+
 function normalizeForCompare(s: string): string {
   return s
     .toLowerCase()
@@ -122,6 +145,6 @@ export function ensureGreeting(text: string, greeting: string | null): string {
   if (g && t.startsWith(g)) return text;
   // Si el modelo puso su propio "Hola" al inicio, se reemplaza esa primera
   // frase de saludo para no saludar dos veces.
-  const stripped = text.replace(/^\s*[¡!]?\s*(hola|buen[oa]s?(\s+d[ií]as|\s+tardes|\s+noches)?)[!.,:]*\s*/i, "");
+  const stripped = text.replace(/^\s*[¡!]?\s*(hola|buen[oa]s?(\s+d[ií]as|\s+tardes|\s+noches)?|hi(\s+there)?|hello|hey|good\s+(morning|afternoon|evening)|ol[aá]|oi|bo[am]\s+(dia|tarde|noite))[!.,:]*\s*/i, "");
   return `${greeting}\n${stripped.trim()}`.trim();
 }

@@ -13,6 +13,8 @@
  * Ranuras: {agente}, {negocio}, {horario}, {direccion}.
  */
 
+import type { Lang } from "@/lib/languages";
+
 export type Formality = "usted" | "tu";
 
 export const REPLY_KEYS = [
@@ -255,7 +257,169 @@ const TU: Record<ReplyKey, string[]> = {
   ],
 };
 
-export function defaultVariants(formality: Formality): Record<ReplyKey, string[]> {
+/** 021 — Variantes de fábrica en inglés. Un solo registro: el inglés no distingue trato. */
+const EN: Record<ReplyKey, string[]> = {
+  abrir: ["Tell me, what do you need?", "How can I help you?", "What are you looking for?", "Sure, how can I help?", "What do you have in mind?"],
+  ack: ["You're welcome.", "Perfect.", "Anytime.", "Great, I'm here if you need me.", "My pleasure.", "Sounds good."],
+  despedida: [
+    "Thank you, have a great day.",
+    "See you, message me anytime.",
+    "Take care, we're here if you need us.",
+    "Thanks for writing to us. Talk soon.",
+  ],
+  fuera_de_tema: [
+    "I can't help with that, but I'm happy to help with anything about {negocio}.",
+    "That's not something we handle here. Can I help you with something about {negocio}?",
+    "I can only help with {negocio}. What do you need?",
+  ],
+  ofrecer_horarios: ["Sure, these times are available:", "Happy to. I can offer you these times:", "Perfect, these are the open times:", "Here is what I have available:"],
+  ofrecer_llamada: [
+    "Sure, I'll schedule a call with an advisor. Which time works for you?",
+    "Happy to. Let's set up a call with an advisor, which of these times suits you best?",
+    "Of course, an advisor will call you. Which time do you prefer?",
+  ],
+  cita_confirmada: ["Done! You're booked for {horario}.", "Perfect, it's set for {horario}.", "All set. Your appointment is on {horario}."],
+  cita_llamada: ["We'll call you on this same number.", "The call will be to this same number.", "We'll ring you on this number."],
+  cita_presencial: ["We'll be waiting for you at {direccion}.", "See you at {direccion}.", "The address is {direccion}."],
+  cita_enlace_pendiente: ["I'll share the link here in a moment.", "I'll send you the link here shortly."],
+  cita_cierre: ["If anything changes, just message me here.", "If you need to move it, let me know here.", "Anything you need, write to us here."],
+  sin_horarios: [
+    "I have no open times right now. I'll check with the team and let you know.",
+    "The schedule is full at the moment. I'll review it with the team and write back.",
+  ],
+  horario_ocupado: ["That time was just taken, sorry! I have these:", "That time is no longer free, apologies. These are left:"],
+  reofrecer_horarios: ["Let me confirm the times I have:", "These are the available times:"],
+  no_pude_agendar: [
+    "I couldn't book it right now. I'll check with the team and confirm.",
+    "I had a problem booking it. I'll look into it with the team and write back.",
+  ],
+  pie_archivo: ["Here is the information.", "Sharing the details with you.", "I'm sending you the information to review.", "Here it is. Let me know if you have any questions."],
+  pasar_a_asesor: [
+    "Sure, I'll put you through to an advisor. They'll be with you shortly.",
+    "Someone from the team will be with you in a moment.",
+    "I'm connecting you with the team, they'll write to you shortly.",
+  ],
+  espera: ["Give me a few minutes and I'll confirm here.", "One moment, I'll get right back to you.", "Let me check and I'll write back shortly."],
+  confirmar_dato: [
+    "I'd rather confirm that with the team so I don't give you wrong information. I'll write back here.",
+    "Let me confirm it with the team and I'll get back to you here.",
+    "I don't want to give you wrong information: I'll check with the team and let you know.",
+  ],
+  respuesta_segura: [
+    "One moment, I'll confirm with the team and get back to you here.",
+    "Let me verify it with the team and I'll write back shortly.",
+    "One moment, please: I'll check with the team to give you the right information.",
+    "I'll confirm with the team and reply as soon as I have it.",
+    "Give me a moment to review it with the team and I'll answer you here.",
+  ],
+  baja_confirmada: [
+    "Understood, you won't receive any more messages from us.",
+    "Done, you'll stop receiving messages from {negocio}.",
+    "All right, we won't send you any more messages.",
+    "Noted: you won't receive more messages on this channel.",
+    "Done, you won't get messages from {negocio} anymore.",
+  ],
+  borrar_datos_recibido: [
+    "We received your request. It goes to the {negocio} team to handle it.",
+    "Your data deletion request is now with the {negocio} team, who will take care of it.",
+    "Understood. We're passing your request to the {negocio} team.",
+    "We've noted your request and sent it to the {negocio} team.",
+    "Thanks for letting us know. The {negocio} team will receive your request.",
+  ],
+  audio_no_entendido: [
+    "I couldn't understand your voice note. Could you type it for me, please?",
+    "Sorry, I couldn't hear the audio well. Would you mind writing it?",
+    "I couldn't make out the audio. Could you write your message, please?",
+    "Sorry, the audio wasn't clear. Could you type it, please?",
+    "I couldn't understand the voice note, could you send it in writing?",
+  ],
+};
+
+/** 021 — Variantes de fábrica en portugués de Brasil (trato con «você»). */
+const PT: Record<ReplyKey, string[]> = {
+  abrir: ["Me conta, do que você precisa?", "Como posso te ajudar?", "O que você está procurando?", "Claro, em que posso ajudar?", "O que você tem em mente?"],
+  ack: ["De nada.", "Perfeito.", "Imagina.", "Combinado, estou por aqui.", "Com prazer.", "Fechado."],
+  despedida: [
+    "Obrigada, tenha um ótimo dia.",
+    "Até logo, qualquer coisa é só escrever.",
+    "Tudo de bom, estamos por aqui.",
+    "Obrigada por escrever para nós. Até breve.",
+  ],
+  fuera_de_tema: [
+    "Com isso não consigo te ajudar, mas posso ajudar no que precisar sobre {negocio}.",
+    "Isso não tratamos por aqui. Posso te ajudar com algo de {negocio}?",
+    "Só consigo ajudar com assuntos de {negocio}. Do que você precisa?",
+  ],
+  ofrecer_horarios: ["Claro, tenho estes horários disponíveis:", "Com prazer. Posso oferecer estes horários:", "Perfeito, estes são os horários livres:", "Olha, tenho disponível:"],
+  ofrecer_llamada: [
+    "Claro, vou agendar uma ligação com um consultor. Qual horário fica bom para você?",
+    "Com prazer. Vamos marcar uma ligação com um consultor, qual destes horários é melhor?",
+    "Com certeza, um consultor liga para você. Qual horário você prefere?",
+  ],
+  cita_confirmada: ["Pronto! Agendei para {horario}.", "Perfeito, ficou para {horario}.", "Feito. Seu horário ficou para {horario}."],
+  cita_llamada: ["Ligamos para este mesmo número.", "A ligação será para este mesmo número.", "Vamos te ligar neste número."],
+  cita_presencial: ["Esperamos você em {direccion}.", "Nos vemos em {direccion}.", "O endereço é {direccion}."],
+  cita_enlace_pendiente: ["Em instantes compartilho o link por aqui.", "Já te envio o link por aqui."],
+  cita_cierre: ["Qualquer mudança, é só me escrever por aqui.", "Se precisar remarcar, me avisa por aqui.", "Qualquer coisa, escreva para nós por aqui."],
+  sin_horarios: [
+    "Por enquanto não tenho horários livres. Confirmo com a equipe e te aviso.",
+    "No momento a agenda está cheia. Vejo com a equipe e te escrevo.",
+  ],
+  horario_ocupado: ["Esse horário acabou de ser ocupado, desculpa! Tenho estes:", "Esse horário não está mais livre, desculpe. Restam estes:"],
+  reofrecer_horarios: ["Confirmo os horários que tenho:", "Olha, estes são os horários disponíveis:"],
+  no_pude_agendar: [
+    "Não consegui agendar agora. Vejo com a equipe e te confirmo.",
+    "Tive um problema ao agendar. Verifico com a equipe e te escrevo.",
+  ],
+  pie_archivo: ["Aqui está a informação.", "Compartilho os detalhes com você.", "Envio a informação para você conferir.", "Aqui está. Qualquer dúvida me fala."],
+  pasar_a_asesor: [
+    "Claro, vou te passar para um consultor. Em instantes ele te atende.",
+    "Já, já uma pessoa da equipe te atende.",
+    "Vou te conectar com a equipe, em breve te escrevem.",
+  ],
+  espera: ["Me dá uns minutos e te confirmo por aqui.", "Só um momento, já te respondo.", "Vou verificar e te escrevo em seguida."],
+  confirmar_dato: [
+    "Prefiro confirmar esse dado com a equipe para não te passar informação errada. Te escrevo por aqui.",
+    "Deixa eu confirmar com a equipe e te respondo por aqui.",
+    "Não quero te passar um dado errado: consulto a equipe e te aviso.",
+  ],
+  respuesta_segura: [
+    "Só um momento, confirmo com a equipe e te respondo por aqui.",
+    "Deixa eu verificar com a equipe e já te escrevo.",
+    "Um momento, por favor: consulto a equipe para te passar a informação correta.",
+    "Confirmo com a equipe e te respondo assim que tiver o dado.",
+    "Me dá um momento para ver com a equipe e te respondo por aqui.",
+  ],
+  baja_confirmada: [
+    "Entendido, você não receberá mais mensagens nossas.",
+    "Pronto, você deixará de receber mensagens de {negocio}.",
+    "Certo, não enviaremos mais mensagens.",
+    "Fica registrado: você não receberá mais mensagens por este canal.",
+    "Feito, você não receberá mais mensagens de {negocio}.",
+  ],
+  borrar_datos_recibido: [
+    "Recebemos sua solicitação. Ela segue para a equipe de {negocio} atender.",
+    "Sua solicitação de exclusão de dados fica com a equipe de {negocio}, que vai cuidar dela.",
+    "Entendido. Encaminhamos sua solicitação para a equipe de {negocio}.",
+    "Anotamos sua solicitação e passamos para a equipe de {negocio}.",
+    "Obrigada por avisar. A equipe de {negocio} receberá sua solicitação.",
+  ],
+  audio_no_entendido: [
+    "Não consegui entender seu áudio. Você poderia escrever, por favor?",
+    "Desculpa, não consegui ouvir bem o áudio. Você poderia escrever?",
+    "Não consegui entender o áudio. Pode escrever sua mensagem, por favor?",
+    "Desculpe, o áudio não ficou claro. Pode escrever, por favor?",
+    "Não consegui entender o áudio, pode me enviar por escrito?",
+  ],
+};
+
+/**
+ * Las variantes de fábrica. En español dependen del trato; en inglés y
+ * portugués (021) hay un solo registro.
+ */
+export function defaultVariants(formality: Formality, language: Lang = "es"): Record<ReplyKey, string[]> {
+  if (language === "en") return EN;
+  if (language === "pt") return PT;
   return formality === "tu" ? TU : USTED;
 }
 /** Las de "usted": el registro seguro cuando no se sabe. */

@@ -12,6 +12,7 @@ import { CatalogSection } from "@/components/agent/catalog-section";
 import { GuardSection } from "@/components/agent/guard-section";
 import { KnowledgeSection } from "@/components/agent/knowledge-section";
 import { RepliesSection } from "@/components/agent/replies-section";
+import { LANGUAGES, LANGUAGE_LABEL, type Lang } from "@/lib/languages";
 
 type Profile = {
   enabled: boolean;
@@ -28,6 +29,8 @@ type Profile = {
   guardMode: "off" | "shadow" | "on";
   allowedDomains: string[];
   maxReplyChars: number;
+  /** 021: el primero es el idioma principal. */
+  languages: Lang[];
 };
 
 type KbEntry = {
@@ -232,6 +235,49 @@ function ProfileSection({
             <option value="usted">De usted</option>
             <option value="tu">De tú</option>
           </select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="agent-language-primary">Idioma principal</Label>
+          <select
+            id="agent-language-primary"
+            className="h-9 w-full rounded-sm border border-border bg-background px-2 text-sm"
+            value={form.languages[0] ?? "es"}
+            onChange={(e) => {
+              const primary = e.target.value as Lang;
+              setForm({ ...form, languages: [primary, ...form.languages.filter((l) => l !== primary)] });
+            }}
+          >
+            {LANGUAGES.map((l) => (
+              <option key={l} value={l}>
+                {LANGUAGE_LABEL[l]}
+              </option>
+            ))}
+          </select>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1">
+            {LANGUAGES.filter((l) => l !== (form.languages[0] ?? "es")).map((l) => (
+              <label key={l} className="flex items-center gap-1.5 text-sm">
+                <input
+                  type="checkbox"
+                  data-testid={`agent-language-${l}`}
+                  checked={form.languages.includes(l)}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      languages: e.target.checked
+                        ? [...form.languages, l]
+                        : form.languages.filter((x) => x !== l),
+                    })
+                  }
+                />
+                También atiende en {LANGUAGE_LABEL[l].toLowerCase()}
+              </label>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Escribe las instrucciones, el saludo y el conocimiento en el idioma
+            principal. Si el cliente escribe en otro de los marcados, el agente
+            le responde en ese idioma.
+          </p>
         </div>
         {jevAvailable && (
           <div className="space-y-1.5">

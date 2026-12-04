@@ -5,6 +5,7 @@ import { scoped } from "@/lib/db/tenant";
 import { isAiAvailable } from "@/lib/ai";
 import { allowedDomainsSchema } from "@/lib/allowed-domains";
 import { jevEnabled } from "@/server/jev/flag";
+import { LANGUAGES, normalizeLanguages } from "@/lib/languages";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +34,7 @@ export const GET = withAuth(async (session) => {
       guardMode: p.guardMode,
       allowedDomains: p.allowedDomains,
       maxReplyChars: p.maxReplyChars,
+      languages: normalizeLanguages(p.languages),
     },
     // El panel del contacto lo usa para mostrar «Datos del contacto» solo a owner/admin.
     role: session.role,
@@ -56,6 +58,13 @@ const putSchema = z.object({
   guardMode: z.enum(["off", "shadow", "on"]).optional(),
   allowedDomains: allowedDomainsSchema.optional(),
   maxReplyChars: z.number().int().min(200).max(2000).optional(),
+  /** 021: el primero es el idioma principal. Sin repetidos. */
+  languages: z
+    .array(z.enum(LANGUAGES))
+    .min(1)
+    .max(LANGUAGES.length)
+    .refine((l) => new Set(l).size === l.length, "Idiomas repetidos")
+    .optional(),
 });
 
 export const PUT = withAuth(async (session, req: Request) => {

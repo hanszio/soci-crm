@@ -1,3 +1,5 @@
+import { normalizeLanguages } from "@/lib/languages";
+import { resolveLanguage } from "@/server/ai/language";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
@@ -515,12 +517,14 @@ async function applyInboundRules(input: {
       enabled: schema.agentProfile.enabled,
       formality: schema.agentProfile.formality,
       name: schema.agentProfile.name,
+      languages: schema.agentProfile.languages,
     })
     .from(schema.agentProfile)
     .where(eq(schema.agentProfile.organizationId, organizationId))
     .limit(1);
   const profile = profileRows[0];
   const guardMode = profile?.guardMode ?? "shadow";
+  const languages = normalizeLanguages(profile?.languages);
   // Sin agente encendido nadie automático contesta: la frase no sale.
   const humanInCharge =
     !conversation.aiEnabled || conversation.handoffAt !== null || !profile?.enabled;
@@ -571,6 +575,9 @@ async function applyInboundRules(input: {
         formality: profile?.formality ?? "usted",
         usedTexts: [],
         slots: { agente: profile?.name, negocio: branding?.name },
+        // 021 — la confirmación sale en el idioma en que la pidieron.
+        language: resolveLanguage({ text, stored: conversation.language, allowed: languages }),
+        primaryLanguage: languages[0],
       });
       await sendText({
         conversationId: conversation.id,

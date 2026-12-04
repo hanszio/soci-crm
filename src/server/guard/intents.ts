@@ -98,11 +98,30 @@ const OPT_OUT: readonly RegExp[] = [
   String.raw`\bdejad de (?:escribir|contactar|molestar)(?:me|nos)${CIERRE}`,
 ].map((p) => new RegExp(p, "u"));
 
+/**
+ * 021 — Bajas en inglés y portugués. Pocas y estrictas: verbo de envío o de
+ * contacto en negativo, o «unsubscribe / remove me / me tire da lista». Corren
+ * sobre el mismo texto normalizado (sin acentos).
+ */
+const OPT_OUT_I18N: readonly RegExp[] = [
+  String.raw`\b(?:stop|quit) (?:messaging|texting|writing|contacting|sending)\b`,
+  String.raw`\b(?:do not|don't|dont|do nt) (?:message|text|write|contact|send) (?:me|us)\b`,
+  String.raw`\bno more (?:messages|texts|ads|promotions|spam)\b`,
+  String.raw`\bunsubscribe(?: me)?\b`,
+  String.raw`\b(?:remove|take) me (?:from|off) (?:your|the|this) (?:list|mailing list|contacts|database|group)\b`,
+  String.raw`\b(?:leave me alone)\b`,
+  String.raw`\bnao (?:me|nos) (?:escrev|mand|envi|contat|incomod)\w*(?: mais)?\b`,
+  String.raw`\bpar(?:e|em|a) de (?:me |nos )?(?:escrever|mandar|enviar|contatar|incomodar)\w*`,
+  String.raw`\bnao quero (?:mais )?(?:receber|mensagens|propaganda|publicidade)\b`,
+  String.raw`\bme (?:tir|remov)\w* da (?:lista|sua lista|base)\b`,
+  String.raw`\b(?:cancelar|cancele) (?:a |minha )?(?:inscricao|assinatura)\b`,
+].map((p) => new RegExp(p, "u"));
+
 /** El cliente pide que no le escriban más. */
 export function asksOptOut(text: string): boolean {
   const n = prepare(text);
   if (n === null) return false;
-  return OPT_OUT.some((re) => re.test(n));
+  return OPT_OUT.some((re) => re.test(n)) || OPT_OUT_I18N.some((re) => re.test(n));
 }
 
 // ---------------------------------------------------------------------------

@@ -348,6 +348,8 @@ export const conversation = pgTable(
     spamRule: text("spam_rule", { enum: ["masivo", "rafaga", "contenido"] }),
     /** 020: el dueño la declaró legítima; el detector ya no la vuelve a marcar. */
     spamExempt: boolean("spam_exempt").notNull().default(false),
+    /** 021: idioma en que escribe el cliente (es|en|pt). Null ⇒ el principal del negocio. */
+    language: text("language"),
     handoffAt: timestamp("handoff_at"),
     handoffReason: text("handoff_reason", {
       // 008: manual_reply = el dueño respondió desde la app del teléfono.
@@ -615,6 +617,11 @@ export const agentProfile = pgTable(
       .default("shadow"),
     allowedDomains: jsonb("allowed_domains").$type<string[]>().notNull().default([]),
     maxReplyChars: integer("max_reply_chars").notNull().default(900),
+    /**
+     * 021: idiomas en que atiende el agente. El primero es el principal (el de
+     * las instrucciones, las fichas y las frases propias). Ver `lib/languages`.
+     */
+    languages: jsonb("languages").$type<("es" | "en" | "pt")[]>().notNull().default(["es"]),
     /**
      * Jev (TypeSafe) en el turno: `off` no se consulta; `shadow` decide y se
      * registra pero responde el LLM; `on` responde directo cuando su confianza

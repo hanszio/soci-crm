@@ -37,10 +37,12 @@ import {
   decideEscalation,
   ensureGreeting,
   looksLikeInventedSlots,
-  pickGreeting,
+  pickGreetingFor,
   nextProviderRetry,
   stripSlotSentences,
 } from "@/server/ai/policy";
+import { normalizeLanguages } from "@/lib/languages";
+import { resolveLanguage } from "@/server/ai/language";
 import { logGuardEvent } from "@/server/guard/log";
 import {
   AGENDA_REMINDERS,
@@ -144,7 +146,6 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   if (!lastInbound) return;
   // Primer mensaje del agente: abre con uno de los saludos configurados.
   const firstTurn = !history.some((m) => m.direction === "out");
-  const greeting = firstTurn ? pickGreeting(profile.greeting) : null;
   if (courtesyOnly && profile.jevMode !== "on") return;
 
   // Cómo habla este negocio: sus variantes (o las de fábrica en su trato), sin
@@ -152,11 +153,39 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   const outs = history.filter((m) => m.direction === "out" && m.text);
   const usedTexts = outs.map((m) => m.text!);
   const branding = await getBranding(organizationId).catch(() => null);
+
+  // 021 — En qué idioma se atiende este turno. El idioma es pegajoso: un «ok»
+  // no lo cambia; un mensaje claro en otro idioma sí, y queda en la conversación.
+  const languages = normalizeLanguages(profile.languages);
+  const primaryLanguage = languages[0]!;
+  const language = resolveLanguage({
+    text: lastInbound.text,
+    stored: conversation.language,
+    allowed: languages,
+  });
+  if (languages.length > 1 && language !== (conversation.language ?? primaryLanguage)) {
+    await db
+      .update(schema.conversation)
+      .set({ language })
+      .where(eq(schema.conversation.id, conversationId))
+      .catch((err) => console.warn(`[agente] no pude guardar el idioma: ${err}`));
+  }
+  const greeting = firstTurn
+    ? pickGreetingFor({
+        raw: profile.greeting,
+        language,
+        primary: primaryLanguage,
+        agent: profile.name,
+        business: branding?.name ?? profile.name,
+      })
+    : null;
   const say = await loadSay({
     organizationId,
     formality: profile.formality,
     usedTexts,
     slots: { agente: profile.name, negocio: branding?.name },
+    language,
+    primaryLanguage,
   });
 
   // Ventana cerrada: el agente JAMÁS envía texto libre → handoff 'ventana'.
@@ -304,7 +333,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     if (decided) {
       decisionId = decided.decisionId;
       if (profile.jevMode === "on") {
-        direct = materializePlan(decided.plan, { say, kb });
+        direct = materializePlan(decided.plan, { say, kb, translated: language !== primaryLanguage });
         if (courtesyOnly && !isCourtesyPlan(decided.plan)) direct = null;
       }
     }
@@ -365,6 +394,8 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           greeting,
           catalog,
           passages,
+          language,
+          primaryLanguage,
         }),
       },
       ...history
@@ -764,7 +795,7 @@ async function persistTestOutbound(
  */
 function materializePlan(
   plan: Plan,
-  ctx: { say: Say; kb: (typeof schema.kbEntry.$inferSelect)[] }
+  ctx: { say: Say; kb: (typeof schema.kbEntry.$inferSelect)[]; translated?: boolean }
 ): AgentActionType | null {
   switch (plan.type) {
     case "llm":
@@ -772,6 +803,9 @@ function materializePlan(
     case "bank":
       return { action: "reply", text: ctx.say(plan.key) };
     case "ficha": {
+      // 021 — la ficha está escrita en el idioma principal: en otro idioma la
+      // redacta el modelo (que la recibe en el conocimiento y la traduce).
+      if (ctx.translated) return null;
       const entry = ctx.kb.find((e) => e.id === plan.fichaId);
       return entry?.answer ? { action: "reply", text: entry.answer } : null;
     }

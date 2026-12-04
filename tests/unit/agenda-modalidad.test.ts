@@ -85,7 +85,7 @@ describe("el prompt y las modalidades", () => {
     greeting: null,
     escalationMode: "cita" as const,
   delayMinSec: 10,
-  delayMaxSec: 300, jevMode: "off" as const, formality: "usted" as const, guardMode: "shadow" as const, allowedDomains: [] as string[], maxReplyChars: 900,
+  delayMaxSec: 300, jevMode: "off" as const, formality: "usted" as const, guardMode: "shadow" as const, allowedDomains: [] as string[], maxReplyChars: 900, languages: ["es"] as ("es" | "en" | "pt")[],
     createdAt: new Date(),
     updatedAt: new Date(),
   };
