@@ -608,6 +608,7 @@ async function applyInboundRules(input: {
   const cancelPendingTurns = async () => {
     await cancelQueued("agent_turn", conversation.id);
     await cancelQueued("agent_typing", conversation.id);
+    await cancelQueued("agent_bubble", conversation.id);
   };
 
   switch (decision.kind) {

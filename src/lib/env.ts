@@ -74,6 +74,9 @@ const envSchema = z.object({
   // T1.2: `human` = retraso natural antes de contestar (lo configura cada
   // negocio en Ajustes → Agente); `instant` = sin retraso (tests, mocks).
   AGENT_DELAY_MODE: z.enum(["human", "instant"]).default("human"),
+  // 022: una respuesta larga sale en 1 a 3 mensajes con pausa entre ellos.
+  // Solo actúa con AGENT_DELAY_MODE=human; `off` la envía siempre entera.
+  AGENT_BUBBLES: z.enum(["on", "off"]).default("on"),
   AGENT_JOB_POLL_MS: z.coerce.number().int().min(250).default(2000),
   // 018 — Jev (TypeSafe): decisor rápido del turno. Conector opcional: sin la
   // bandera o sin clave no existe. Cada negocio elige off | shadow | on.

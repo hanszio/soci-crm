@@ -10,6 +10,7 @@ import {
 } from "@/server/jobs/queue";
 import { runAgentTurnExclusive } from "@/server/ai/pipeline";
 import { sendTypingIndicator } from "@/server/whatsapp/typing";
+import { runBubbleJob } from "@/server/jobs/bubbles";
 
 /**
  * El único trabajador de la cola (T1.2): cada `AGENT_JOB_POLL_MS` toma lo
@@ -40,6 +41,9 @@ export const handlers: Handlers = {
     await sendTypingIndicator(job.organizationId, job.conversationId).catch(
       () => undefined
     );
+  },
+  async agent_bubble(job) {
+    await runBubbleJob(job);
   },
 };
 

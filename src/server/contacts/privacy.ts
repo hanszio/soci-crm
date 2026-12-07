@@ -247,6 +247,7 @@ export async function purgeContact(
   for (const id of convIds) {
     await cancelQueued("agent_turn", id);
     await cancelQueued("agent_typing", id);
+    await cancelQueued("agent_bubble", id);
   }
 
   // 2. Citas activas futuras (el servicio avisa al conector; si falla, sigue).

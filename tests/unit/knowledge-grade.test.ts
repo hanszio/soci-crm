@@ -1,3 +1,4 @@
+import { queryTerms } from "@/server/knowledge/text";
 import { describe, expect, it } from "vitest";
 import { buildAgentSystemPrompt } from "@/server/ai/prompts";
 import { typesafeMockAnswers } from "@/server/dev/typesafe-mock";
@@ -11,7 +12,7 @@ import {
   type GradedPassage,
 } from "@/server/knowledge/grade";
 import { renderPassages, PASSAGE_BUDGET_CHARS } from "@/server/knowledge/prompt";
-import { buildRetrievalQuery, cosine, fuseRanks, jaccard, type Passage } from "@/server/knowledge/retrieve";
+import { buildRetrievalContext, buildRetrievalQuery, cosine, fuseRanks, jaccard, withContextTerms, type Passage } from "@/server/knowledge/retrieve";
 import { buildVerifyState, UNSUPPORTED_THRESHOLD } from "@/server/knowledge/verify";
 
 const passage = (id: string, text = `texto de ${id}`): Passage => ({
@@ -163,6 +164,29 @@ describe("019 — utilidades de recuperación", () => {
     expect(cosine(Float32Array.from([0, 0]), Float32Array.from([1, 0]))).toBe(0);
     expect(jaccard(new Set(["a", "b"]), new Set(["a", "b"]))).toBe(1);
     expect(jaccard(new Set(["a"]), new Set())).toBe(0);
+  });
+
+  it("el tema de la conversación entra a la búsqueda con menos peso que el mensaje", () => {
+    const history = [
+      { from: "cliente" as const, text: "Hola, quiero el Camino Inca clásico" },
+      { from: "asistente" as const, text: "¡Claro! ¿Para qué fecha?" },
+      { from: "cliente" as const, text: "Para mayo, somos 2" },
+    ];
+    const context = buildRetrievalContext(history, "Laguna Humantay Full Day");
+    expect(context).toContain("Laguna Humantay Full Day");
+    expect(context).toContain("Camino Inca clásico");
+    expect(context).not.toContain("¿Para qué fecha?");
+    expect(buildRetrievalContext([], null)).toBe("");
+
+    const base = [{ term: "incluye", weight: 1 }];
+    expect(withContextTerms(base, "")).toBe(base);
+    const terms = withContextTerms(queryTerms("qué incluye el tour"), "Camino Inca clásico, qué incluye");
+    const weightOf = (t: string) => terms.find((x) => x.term === t)?.weight;
+    const own = queryTerms("qué incluye el tour").map((t) => t.term);
+    for (const t of own) expect(weightOf(t)).toBe(queryTerms("qué incluye el tour").find((x) => x.term === t)?.weight);
+    const added = terms.filter((t) => !own.includes(t.term));
+    expect(added.length).toBeGreaterThan(0);
+    for (const t of added) expect(t.weight).toBeLessThanOrEqual(0.5);
   });
 
   it("un mensaje con sustancia se busca tal cual; uno que depende del anterior se completa", () => {

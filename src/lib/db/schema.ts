@@ -1191,7 +1191,7 @@ export const agentJob = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
-    kind: text("kind", { enum: ["agent_turn", "agent_typing"] }).notNull(),
+    kind: text("kind", { enum: ["agent_turn", "agent_typing", "agent_bubble"] }).notNull(),
     conversationId: text("conversation_id").notNull(),
     payload: jsonb("payload").notNull().default({}),
     runAt: timestamp("run_at").notNull(),

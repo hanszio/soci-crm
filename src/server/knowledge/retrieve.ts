@@ -4,7 +4,7 @@ import { scoped } from "@/lib/db/tenant";
 import { embed } from "@/lib/ai";
 import { resolveCandidates, specKey } from "@/lib/ai/registry";
 import { Bm25Index } from "@/server/knowledge/bm25";
-import { contentWordCount, normalize, queryTerms, tokenize } from "@/server/knowledge/text";
+import { contentWordCount, normalize, queryTerms, tokenize, type QueryTerm } from "@/server/knowledge/text";
 
 /**
  * 019 — Recuperación por turno. El índice de cada organización vive en
@@ -223,15 +223,19 @@ export async function hasKnowledge(organizationId: string): Promise<boolean> {
  * Los fragmentos más parecidos a la consulta, sin casi-duplicados. Nunca
  * lanza: si algo falla devuelve vacío y el turno sigue con las fichas.
  */
-export async function retrieve(organizationId: string, query: string, opts: { limit?: number } = {}): Promise<Passage[]> {
+export async function retrieve(
+  organizationId: string,
+  query: string,
+  opts: { limit?: number; context?: string } = {}
+): Promise<Passage[]> {
   const limit = opts.limit ?? 6;
   try {
     const index = await loadIndex(organizationId);
     if (!index) return [];
-    const terms = queryTerms(query);
+    const terms = withContextTerms(queryTerms(query), opts.context ?? "");
     const [lexical, vectors] = await Promise.all([
       Promise.resolve(index.bm25.search(terms, POOL).map((h) => h.id)),
-      vectorRank(organizationId, index, query),
+      vectorRank(organizationId, index, opts.context ? `${opts.context}\n${query}` : query),
     ]);
     const fused = vectors.length ? fuseRanks([lexical, vectors]) : lexical.map((id, i) => ({ id, score: 1 / (RRF_K + i + 1) }));
 
@@ -254,6 +258,43 @@ export async function retrieve(organizationId: string, query: string, opts: { li
     console.warn(`[conocimiento] la búsqueda falló, el turno sigue sin documentos: ${err}`);
     return [];
   }
+}
+
+/** Peso de un término que viene del tema de la conversación y no del mensaje. */
+const CONTEXT_WEIGHT = 0.5;
+
+/**
+ * Suma a la consulta los términos del tema, con menos peso. Lo que el cliente
+ * escribió en este mensaje manda; el tema solo desempata entre documentos que
+ * dicen lo mismo de cosas distintas ("qué incluye" en 30 servicios).
+ */
+export function withContextTerms(terms: QueryTerm[], context: string): QueryTerm[] {
+  if (!context.trim()) return terms;
+  const seen = new Set(terms.map((t) => t.term));
+  const extra = queryTerms(context)
+    .filter((t) => !seen.has(t.term))
+    .map((t) => ({ term: t.term, weight: t.weight * CONTEXT_WEIGHT }));
+  return [...terms, ...extra];
+}
+
+const CONTEXT_MESSAGES = 3;
+const CONTEXT_MAX_CHARS = 500;
+
+/**
+ * De qué viene hablando la conversación: el anuncio por el que llegó el
+ * cliente y sus últimos mensajes. "Explícame qué incluye" no nombra el
+ * servicio; el tema sí. Vacío en el primer mensaje de alguien sin anuncio.
+ */
+export function buildRetrievalContext(
+  history: { from: "cliente" | "asistente"; text: string }[],
+  adHeadline?: string | null
+): string {
+  const recent = history
+    .filter((m) => m.from === "cliente")
+    .slice(-CONTEXT_MESSAGES)
+    .map((m) => m.text.trim())
+    .filter(Boolean);
+  return [adHeadline?.trim() ?? "", ...recent].filter(Boolean).join("\n").slice(-CONTEXT_MAX_CHARS);
 }
 
 /** Señales de que un mensaje sin palabras de contenido igual pregunta algo ("¿y eso?", "cuánto?"). */

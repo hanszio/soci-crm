@@ -20,9 +20,10 @@ const RANGES: Record<Intent, [number, number]> = {
   other: [20, 60],
 };
 
-const GREETING = /^\s*(hola|buenas|buenos d[ií]as|buenas tardes|buenas noches|hey|ola)\b[!. ]*$/i;
-const ACK = /^\s*(ok|okey|okay|dale|listo|gracias|muchas gracias|perfecto|genial|va|vale|bien|si|sí|no|claro|de acuerdo|👍|👌)\b[!. ]*$/i;
-const BOOKING = /\b(cita|agend|horario|reuni[oó]n|llamada|llamar|visita|ma[ñn]ana|hoy|tarde|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|\d{1,2}\s*(am|pm|hrs|h)\b|a las \d)/i;
+// 021: el cliente puede escribir en español, inglés o portugués.
+const GREETING = /^\s*(hola|buenas|buenos d[ií]as|buenas tardes|buenas noches|hey|ola|ol[aá]|oi|bom dia|boa tarde|boa noite|hi|hello|good (?:morning|afternoon|evening))(?![\p{L}\d])[!. ]*$/iu;
+const ACK = /^\s*(ok|okey|okay|dale|listo|gracias|muchas gracias|perfecto|genial|va|vale|bien|si|sí|no|claro|de acuerdo|thanks|thank you|great|perfect|sure|yes|yep|got it|alright|obrigad[oa]|muito obrigad[oa]|perfeito|[oó]timo|sim|n[aã]o|beleza|certo|combinado|👍|👌)(?![\p{L}\d])[!. ]*$/iu;
+const BOOKING = /(?<![\p{L}\d])(cita|agend|horario|reuni[oó]n|llamada|llamar|visita|ma[ñn]ana|hoy|tarde|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|appointment|schedule|call me|tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday|amanh[aã]|hoje|segunda|ter[cç]a|quarta|quinta|sexta|\d{1,2}\s*(am|pm|hrs|h)(?![\p{L}\d])|a las \d|at \d|[aà]s \d)/iu;
 
 export function classifyIntent(text: string): Intent {
   const t = text.trim();

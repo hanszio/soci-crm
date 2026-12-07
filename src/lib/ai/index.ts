@@ -43,7 +43,22 @@ export type ChatOpts = {
   kind?: UsageKind;
   /** Spec explícito (Ajustes → IA: probar conexión). Ignora entorno y organización. */
   spec?: ModelSpec;
+  /**
+   * Qué hacer si el modelo insiste en contestar en prosa en vez de JSON: se le
+   * pide el JSON una vez más y, si vuelve a escribir prosa, este texto se
+   * convierte en el objeto (y se valida contra el esquema como cualquier otro).
+   * Sin esto, tres respuestas en prosa son un turno fallido.
+   */
+  proseFallback?: (prose: string) => unknown;
 };
+
+/** ¿Es texto para el cliente y no un JSON roto o un bloque de código? */
+export function usableProse(raw: string): string | null {
+  const text = raw.trim();
+  if (text.length < 2 || text.length > 1500) return null;
+  if (/[{}]|```/.test(text)) return null;
+  return text;
+}
 
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAY_MS = 500;
@@ -74,6 +89,14 @@ export async function chatJson<T>(
       const extracted = extractJson(raw);
       if (extracted === null) {
         lastDetail = `sin JSON extraíble (raw=${truncate(raw)})`;
+        const prose = attempt >= 2 && opts?.proseFallback ? usableProse(raw) : null;
+        if (prose) {
+          const rescued = schema.safeParse(opts!.proseFallback!(prose));
+          if (rescued.success) {
+            console.warn("[ia] el modelo contestó en prosa dos veces; se usa su texto como respuesta");
+            return { ok: true, data: rescued.data, raw };
+          }
+        }
         continue;
       }
       const parsed = schema.safeParse(extracted);

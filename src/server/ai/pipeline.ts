@@ -8,6 +8,8 @@ import { enqueue } from "@/server/jobs/queue";
 import { publish } from "@/server/events/bus";
 import { isWindowOpen } from "@/server/inbox/window";
 import { SendError, sendMediaMessage, sendText } from "@/server/inbox/send";
+import { bubblesFor, queueFollowUps } from "@/server/jobs/bubbles";
+import { polishWording, wantsVoseo } from "@/server/ai/wording";
 import { getSendableItem, listActiveItems, readItemFile } from "@/server/catalog/items";
 import { jevEnabled } from "@/server/jev/flag";
 import { decideTurn, markDecision } from "@/server/jev/decide";
@@ -25,7 +27,9 @@ import { buildAgentSystemPrompt, renderKb } from "@/server/ai/prompts";
 import { renderCatalog, renderCatalogContent } from "@/server/catalog/prompt";
 import { rankFichas } from "@/server/knowledge/fichas";
 import { gradePassages, MAX_EVIDENCE, MAX_GRADED, selectEvidence, summarizeGrades } from "@/server/knowledge/grade";
-import { buildRetrievalQuery, retrieve, type Passage } from "@/server/knowledge/retrieve";
+import { buildRetrievalContext, buildRetrievalQuery, retrieve, type Passage } from "@/server/knowledge/retrieve";
+import { atribucionEnabled } from "@/server/attribution/flag";
+import { getAttributionForConversation } from "@/server/attribution/store";
 import { VERIFY_APPLIES, verifyReply } from "@/server/knowledge/verify";
 import { MAX_FICHAS } from "@/server/jev/questions";
 import { agendaEnabled } from "@/server/agenda/flag";
@@ -292,6 +296,15 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   // 019 — Qué se busca en el conocimiento por este mensaje (y con qué se
   // ordenan las fichas que ve Jev).
   const retrievalQuery = lastInbound.text ? buildRetrievalQuery(lastInbound.text, convo) : "";
+  // De qué anuncio llegó (016). Sin la bandera, o si la lectura falla, el
+  // turno es el de siempre.
+  let adHeadline: string | null = null;
+  if (atribucionEnabled() && !conversation.isTest) {
+    adHeadline = await getAttributionForConversation(organizationId, conversationId)
+      .then((row) => cleanAdHeadline(row?.headline))
+      .catch(() => null);
+  }
+  const retrievalContext = buildRetrievalContext(convo, adHeadline);
 
   // 018 — Jev decide primero. En modo `on`, lo que alcanza su umbral sale por
   // el carril directo (banco de respuestas, ficha, agenda, archivo) sin LLM;
@@ -353,7 +366,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     // Sin documentos cargados la búsqueda devuelve vacío y el turno es el de
     // siempre.
     const candidates: Passage[] = retrievalQuery
-      ? await retrieve(organizationId, retrievalQuery, { limit: MAX_GRADED })
+      ? await retrieve(organizationId, retrievalQuery, { limit: MAX_GRADED, context: retrievalContext })
       : [];
     const jevActive = jevEnabled() && profile.jevMode !== "off";
     let passages: Passage[] = candidates.slice(0, MAX_EVIDENCE);
@@ -396,6 +409,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           passages,
           language,
           primaryLanguage,
+          adHeadline,
         }),
       },
       ...history
@@ -408,6 +422,9 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     const result = await chatJson(agentActionSchema(agenda), messages, {
       organizationId,
       kind: "chat",
+      // Lo que escribió es lo que quería decirle al cliente: sale como reply y
+      // pasa por las mismas revisiones (guard de salida, verificación).
+      proseFallback: (prose) => ({ action: "reply", text: prose }),
     });
     if (!result.ok) {
       if (result.error === "not_configured") return;
@@ -529,6 +546,11 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     });
   }
 
+  // Redacción: español neutro y sin palabras de otro idioma. Determinista,
+  // después del modelo y de las revisiones; solo cambia palabras sueltas.
+  decidedAction = mapActionText(decidedAction, (text) =>
+    polishWording(text, { language, formality: profile.formality, voseo: wantsVoseo(profile) })
+  );
   let action: AgentActionType = withGreeting(decidedAction, greeting);
 
   // Política de cierre: el modelo quiere escalar, pero con `cita` eso se
@@ -693,7 +715,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         data: { conversation: { id: conversationId } },
       });
       if (action.reply) {
-        await deliverReply(conversation, action.reply);
+        await deliverReply(conversation, action.reply, { split: true });
       }
       return;
     }
@@ -703,11 +725,11 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     case "none":
       return;
     case "reply":
-      await deliverReply(conversation, action.text);
+      await deliverReply(conversation, action.text, { split: true });
       return;
     case "update_lead": {
       await appendLeadNote(organizationId, conversation.contactId, action.note);
-      if (action.reply) await deliverReply(conversation, action.reply);
+      if (action.reply) await deliverReply(conversation, action.reply, { split: true });
       return;
     }
     case "handoff": {
@@ -738,22 +760,48 @@ export function formatNow(date: Date, timezone: string): string {
 
 type Conversation = typeof schema.conversation.$inferSelect;
 
+/** El título de un anuncio es texto de fuera: una línea, corta, sin comillas que rompan el prompt. */
+export function cleanAdHeadline(raw: string | null | undefined): string | null {
+  const clean = (raw ?? "").replace(/[\r\n«»"`]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+  return clean.length >= 3 ? clean : null;
+}
+
 /** Entrega la respuesta: envío real o persistencia sandbox (is_test). */
 async function deliverReply(
   conversation: Conversation,
-  text: string
+  text: string,
+  opts: { split?: boolean } = {}
 ): Promise<void> {
   if (conversation.isTest) {
     await persistTestOutbound(conversation, text);
     return;
   }
+  // 022: solo la respuesta conversacional se parte en mensajes. Lo que cierra
+  // un turno con efecto (traspaso, cita) sale entero y de una vez.
+  const [first = text, ...rest] = opts.split ? bubblesFor(text) : [text];
   try {
     await sendText({
       conversationId: conversation.id,
       organizationId: conversation.organizationId,
-      text,
+      text: first,
       aiGenerated: true,
     });
+    if (rest.length > 0) {
+      await queueFollowUps({
+        organizationId: conversation.organizationId,
+        conversationId: conversation.id,
+        rest,
+      }).catch((err) => {
+        // Sin cola no se pierde la respuesta: lo que falta sale junto.
+        console.warn(`[burbujas] no se pudo encolar; sale entero: ${err instanceof Error ? err.name : "error"}`);
+        return sendText({
+          conversationId: conversation.id,
+          organizationId: conversation.organizationId,
+          text: rest.join("\n\n"),
+          aiGenerated: true,
+        }).then(() => undefined);
+      });
+    }
   } catch (err) {
     if (err instanceof SendError && err.code === "window_closed") {
       await applyHandoff(conversation.id, conversation.organizationId, "ventana");
@@ -872,6 +920,18 @@ function withGreeting(
     default:
       return action;
   }
+}
+
+const TEXT_FIELDS = ["text", "reply", "caption", "farewell"] as const;
+
+/** Aplica `fn` a todo texto de la acción que le llega al cliente. */
+export function mapActionText(action: AgentActionType, fn: (text: string) => string): AgentActionType {
+  const out: Record<string, unknown> = { ...action };
+  for (const field of TEXT_FIELDS) {
+    const value = out[field];
+    if (typeof value === "string" && value.length > 0) out[field] = fn(value);
+  }
+  return out as AgentActionType;
 }
 
 /** Reintentos del turno por caída del proveedor, por conversación. */

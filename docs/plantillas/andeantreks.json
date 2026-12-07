@@ -18,6 +18,8 @@
     "escalationMode": "humano",
     "jevMode": "on",
     "formality": "tu",
+    "delayMinSec": 5,
+    "delayMaxSec": 45,
     "tone": "cálido, entusiasta y concreto; de tú; frases cortas; sin tecnicismos; como un asesor de viajes cusqueño que conoce cada ruta",
     "greeting": [
       "¡Hola! Soy Killa, de Andean Treks Machupicchu",
