@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { apiError, parseBody, withAuth } from "@/lib/api";
+import { apiError, forbidUnless, parseBody, withAuth } from "@/lib/api";
+import { resolveBrandParam } from "@/lib/auth/permissions";
 import { CONNECTOR_ORDER } from "@/lib/agenda-connectors";
 import { agendaDisabledResponse, agendaEnabled } from "@/server/agenda/flag";
 import {
@@ -19,9 +20,15 @@ export const dynamic = "force-dynamic";
  * Jamás devuelve credenciales de un conector — esas viven en su propio
  * endpoint y solo salen como últimos 4 dígitos.
  */
-export const GET = withAuth(async (session) => {
+export const GET = withAuth(async (session, req: Request) => {
   if (!agendaEnabled()) return agendaDisabledResponse();
-  const settings = await getSettings(session.organizationId);
+  // 023: una agenda por marca (`?brandId=`); sin ella, la por defecto.
+  const { id: brandId } = await resolveBrandParam(
+    session,
+    new URL(req.url).searchParams.get("brandId"),
+    { fallback: true }
+  );
+  const settings = await getSettings(session.organizationId, brandId);
   return Response.json({ settings });
 });
 
@@ -60,11 +67,18 @@ const putSchema = z.object({
  */
 export const PUT = withAuth(async (session, req: Request) => {
   if (!agendaEnabled()) return agendaDisabledResponse();
+  const denied = forbidUnless(session, "calendar.manage", "Solo el dueño o un admin editan la agenda");
+  if (denied) return denied;
+  // 023: con varias marcas, `?brandId=` es obligatorio.
+  const { id: brandId } = await resolveBrandParam(
+    session,
+    new URL(req.url).searchParams.get("brandId")
+  );
   const body = await parseBody(req, putSchema);
   if (!body.ok) return body.response;
 
   try {
-    const settings = await upsertSettings(session.organizationId, {
+    const settings = await upsertSettings(session.organizationId, brandId, {
       ...body.data,
       // `undefined` = no lo tocaron; `null` = lo vaciaron a propósito.
       meetingLink:

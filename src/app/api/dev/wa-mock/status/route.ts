@@ -3,7 +3,8 @@ import { z } from "zod";
 import { mockGuard } from "@/lib/dev-guard";
 import { apiError, parseBody } from "@/lib/api";
 import { getDb, schema } from "@/lib/db";
-import { getCredentialsByOrg } from "@/server/whatsapp/credentials";
+import { brandOfConversation } from "@/server/brands";
+import { getCredentialsByBrand } from "@/server/whatsapp/credentials";
 import {
   buildStatusPayload,
   deliverToWebhook,
@@ -29,13 +30,18 @@ export async function POST(req: Request) {
   // Resolver el número desde el mensaje (el payload real lleva metadata).
   const db = getDb();
   const rows = await db
-    .select({ organizationId: schema.message.organizationId })
+    .select({
+      organizationId: schema.message.organizationId,
+      conversationId: schema.message.conversationId,
+    })
     .from(schema.message)
     .where(eq(schema.message.waMessageId, body.data.waMessageId))
     .limit(1);
   if (!rows[0]) return apiError(404, "not_found", "Mensaje no encontrado");
 
-  const creds = await getCredentialsByOrg(rows[0].organizationId);
+  // 023: el estado llega por el número de la marca de la conversación.
+  const { brandId } = await brandOfConversation(rows[0].conversationId);
+  const creds = await getCredentialsByBrand(rows[0].organizationId, brandId);
   if (!creds) return apiError(409, "not_connected", "Sin número conectado");
 
   const payload = buildStatusPayload({

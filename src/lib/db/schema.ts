@@ -1,6 +1,7 @@
 import {
   boolean,
   check,
+  date,
   index,
   integer,
   jsonb,
@@ -86,6 +87,77 @@ export const member = pgTable("member", {
   role: text("role").notNull().default("member"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
+
+/**
+ * 023 — Marca: una empresa puede operar varias (cada una con su número, su
+ * agente, su conocimiento y su horario). Toda empresa tiene al menos una, la
+ * marca por defecto (`is_default`), que la migración 0023 creó para las
+ * empresas existentes. Con una sola marca, nada cambia en pantalla.
+ */
+export const brand = pgTable(
+  "brand",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    /** Único dentro de la empresa. La marca de la migración se llama `principal`. */
+    slug: text("slug").notNull(),
+    /** Color de acento en hex (`#0d5bff`); null ⇒ el acento de la empresa. */
+    color: text("color"),
+    logo: text("logo"),
+    address: text("address"),
+    timezone: text("timezone").notNull().default("America/Lima"),
+    /** Misma forma que `calendar_settings.weekly_hours`; null ⇒ sin horario propio. */
+    businessHours: jsonb("business_hours").$type<
+      Record<string, { start: string; end: string }[]>
+    >(),
+    position: integer("position").notNull().default(0),
+    isDefault: boolean("is_default").notNull().default(false),
+    /**
+     * 025 — Nombre de la plantilla aprobada con que se recuerda el servicio al
+     * cliente el día anterior cuando su ventana de 24 h está cerrada. Nulo ⇒
+     * con la ventana cerrada no se le recuerda (queda anotado en el lead).
+     */
+    serviceReminderTemplate: text("service_reminder_template"),
+    archivedAt: timestamp("archived_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("brand_org_slug_uq").on(t.organizationId, t.slug),
+    // Una sola marca por defecto por empresa.
+    uniqueIndex("brand_org_default_uq")
+      .on(t.organizationId)
+      .where(sql`${t.isDefault} = true`),
+    index("brand_org_position_idx").on(t.organizationId, t.position),
+  ]
+);
+
+/**
+ * 023 — Marcas que puede ver un miembro. Sin filas para un miembro = ve todas.
+ */
+export const memberBrand = pgTable(
+  "member_brand",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    memberId: text("member_id")
+      .notNull()
+      .references(() => member.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("member_brand_member_brand_uq").on(t.memberId, t.brandId),
+    index("member_brand_org_idx").on(t.organizationId),
+  ]
+);
 
 export const invitation = pgTable("invitation", {
   id: text("id").primaryKey(),
@@ -174,6 +246,13 @@ export const contact = pgTable(
   ]
 );
 
+/** 025 — A quién sirve una ficha o un documento. */
+export const AUDIENCES = ["ventas", "operaciones", "ambos"] as const;
+export type Audience = (typeof AUDIENCES)[number];
+
+/** 025 — Tipos de etapa. `won`, `operation` y `closed` son trato vendido. */
+export const STAGE_KINDS = ["open", "won", "lost", "operation", "closed"] as const;
+
 export const pipelineStage = pgTable(
   "pipeline_stage",
   {
@@ -183,8 +262,12 @@ export const pipelineStage = pgTable(
       .references(() => organization.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     position: integer("position").notNull(),
-    /** open = etapa normal · won / lost = anclas no borrables */
-    kind: text("kind", { enum: ["open", "won", "lost"] })
+    /**
+     * open = etapa normal · won / lost = anclas no borrables.
+     * 025 — operation (servicio en curso) y closed (servicio finalizado): también
+     * anclas; para los totales de venta cuentan como vendido igual que `won`.
+     */
+    kind: text("kind", { enum: STAGE_KINDS })
       .notNull()
       .default("open"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -199,6 +282,10 @@ export const lead = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece (NOT NULL desde 0024). */
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id),
     contactId: text("contact_id")
       .notNull()
       .references(() => contact.id, { onDelete: "cascade" }),
@@ -221,15 +308,49 @@ export const lead = pgTable(
      */
     priority: text("priority", { enum: ["alta", "media", "baja"] }),
     priorityUpdatedAt: timestamp("priority_updated_at"),
+    /**
+     * 025 — Fechas del servicio vendido (sin hora: el día se lee en la zona de
+     * la marca). El barrido pasa el lead a `operation` el día de inicio y a
+     * `closed` el día después del fin.
+     */
+    serviceStartDate: date("service_start_date", { mode: "string" }),
+    serviceEndDate: date("service_end_date", { mode: "string" }),
+    /** Datos libres del servicio: pasajeros, punto de recojo, guía… */
+    serviceDetails: jsonb("service_details").$type<Record<string, unknown>>(),
+    /** Avisos del servicio ya emitidos (internos y al cliente); idempotencia del barrido. */
+    serviceRemindersSent: jsonb("service_reminders_sent")
+      .$type<ServiceReminderRecord[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    /**
+     * Una persona movió la tarjeta hacia atrás (p. ej. de «En curso» a
+     * «Cliente»): el barrido ya no la mueve. Cambiar la fecha de inicio lo limpia.
+     */
+    serviceStageLocked: boolean("service_stage_locked").notNull().default(false),
     lastActivityAt: timestamp("last_activity_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("lead_contact_uq").on(t.contactId),
+    // 024: un lead por contacto y marca.
+    uniqueIndex("lead_contact_brand_uq").on(t.contactId, t.brandId),
+    index("lead_org_brand_idx").on(t.organizationId, t.brandId),
     index("lead_org_stage_idx").on(t.organizationId, t.stageId, t.position),
   ]
 );
+
+/** 025 — Un aviso del servicio ya emitido (o descartado con su motivo). */
+export type ServiceReminderRecord = {
+  kind: "interno_7d" | "interno_3d" | "interno_1d" | "cliente_1d";
+  /** Cuándo se registró (ISO). */
+  at: string;
+  /** Fecha de inicio a la que se refería. */
+  forStart: string;
+  /** Por dónde salió el recordatorio al cliente. */
+  via?: "texto" | "plantilla";
+  /** No se envió: `sin_plantilla`, `sin_conversacion`, `baja`, `error`… */
+  skipped?: string;
+};
 
 /**
  * Bitácora de movimientos de etapa: append-only. Nada se actualiza ni se borra;
@@ -269,7 +390,7 @@ export const leadStageEvent = pgTable(
     /** Snapshots: sobreviven al renombre y al borrado de la etapa, para que
      *  reorganizar el tablero de hoy no reescriba el embudo del pasado. */
     toStageName: text("to_stage_name").notNull(),
-    toStageKind: text("to_stage_kind", { enum: ["open", "won", "lost"] })
+    toStageKind: text("to_stage_kind", { enum: STAGE_KINDS })
       .notNull()
       .default("open"),
     /** Cuándo PASÓ (no cuándo se registró). */
@@ -279,7 +400,8 @@ export const leadStageEvent = pgTable(
       onDelete: "set null",
     }),
     source: text("source", {
-      enum: ["dueno", "bot", "sistema", "migracion"],
+      // 023 paso 10c: `cliente_de_la_casa` = nació siendo cliente de otra marca.
+      enum: ["dueno", "bot", "sistema", "migracion", "cliente_de_la_casa"],
     })
       .notNull()
       .default("dueno"),
@@ -324,6 +446,10 @@ export const conversation = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece (NOT NULL desde 0024). */
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id),
     contactId: text("contact_id")
       .notNull()
       .references(() => contact.id, { onDelete: "cascade" }),
@@ -373,11 +499,12 @@ export const conversation = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
-    // Una conversación real por contacto; las de prueba no compiten.
-    uniqueIndex("conversation_org_contact_real_uq")
-      .on(t.organizationId, t.contactId)
+    // Una conversación real por contacto y marca (024); las de prueba no compiten.
+    uniqueIndex("conversation_org_contact_brand_real_uq")
+      .on(t.organizationId, t.contactId, t.brandId)
       .where(sql`${t.isTest} = false`),
     index("conversation_org_last_idx").on(t.organizationId, t.lastMessageAt),
+    index("conversation_org_brand_idx").on(t.organizationId, t.brandId),
   ]
 );
 
@@ -488,6 +615,10 @@ export const metaCredentials = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece (NOT NULL desde 0024). */
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id),
     wabaId: text("waba_id").notNull(),
     phoneNumberId: text("phone_number_id").notNull(),
     displayPhoneNumber: text("display_phone_number"),
@@ -498,11 +629,28 @@ export const metaCredentials = pgTable(
     status: text("status", { enum: ["connected", "reconnect_required"] })
       .notNull()
       .default("connected"),
+    /**
+     * 026 — Cómo se dio de alta el número: `manual` (número solo de la API) o
+     * `coexistence` (el número sigue en la app WhatsApp Business del teléfono).
+     */
+    onboardingMode: text("onboarding_mode", { enum: ["manual", "coexistence"] })
+      .notNull()
+      .default("manual"),
+    /**
+     * 026 — Estado de la sincronización de coexistencia (contactos e
+     * historial, una sola vez cada una, plazo de 24 h) y la última
+     * desconexión avisada por `account_update`. Forma: `CoexistenceSyncState`
+     * en `src/server/whatsapp/coexistence.ts`.
+     */
+    syncState: jsonb("sync_state"),
+    /** 026 — Cuándo terminó la importación del historial (o se supo que no llega). */
+    syncedAt: timestamp("synced_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("meta_credentials_org_uq").on(t.organizationId),
+    // 024: un número por marca; la empresa puede tener varios.
+    uniqueIndex("meta_credentials_brand_uq").on(t.brandId),
     // El webhook enruta por phone_number_id: debe ser único en la instancia.
     uniqueIndex("meta_credentials_phone_uq").on(t.phoneNumberId),
   ]
@@ -522,6 +670,8 @@ export const instagramCredentials = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece. Nula solo mientras la migración la rellena. */
+    brandId: text("brand_id").references(() => brand.id),
     /** De donde vienen los mensajes: API unificada o app propia de Meta. */
     source: text("source", { enum: ["zernio", "meta"] }).notNull(),
     /** IG_ID del perfil profesional: por el enruta el webhook. */
@@ -560,6 +710,8 @@ export const messengerCredentials = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece. Nula solo mientras la migración la rellena. */
+    brandId: text("brand_id").references(() => brand.id),
     /** De donde vienen los mensajes: API unificada o app propia de Meta. */
     source: text("source", { enum: ["zernio", "meta"] })
       .notNull()
@@ -598,6 +750,10 @@ export const agentProfile = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece (NOT NULL desde 0024). */
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id),
     enabled: boolean("enabled").notNull().default(false),
     name: text("name").notNull().default("Asistente"),
     tone: text("tone"),
@@ -640,7 +796,7 @@ export const agentProfile = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("agent_profile_org_uq").on(t.organizationId)]
+  (t) => [uniqueIndex("agent_profile_brand_uq").on(t.brandId)]
 );
 
 export const kbEntry = pgTable(
@@ -650,7 +806,14 @@ export const kbEntry = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca dueña de la información; null ⇒ compartida por todas las marcas. */
+    brandId: text("brand_id").references(() => brand.id),
     kind: text("kind", { enum: ["qa", "block"] }).notNull(),
+    /**
+     * 025 — A quién sirve: `ventas` (turno normal), `operaciones` (cliente con
+     * servicio en curso) o `ambos`.
+     */
+    audience: text("audience", { enum: AUDIENCES }).notNull().default("ambos"),
     question: text("question"),
     answer: text("answer"),
     content: text("content"),
@@ -667,6 +830,10 @@ export const template = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece (NOT NULL desde 0024). */
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id),
     name: text("name").notNull(),
     language: text("language").notNull(),
     category: text("category").notNull(),
@@ -682,8 +849,9 @@ export const template = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [
-    uniqueIndex("template_org_name_lang_uq").on(
+    uniqueIndex("template_org_brand_name_lang_uq").on(
       t.organizationId,
+      t.brandId,
       t.name,
       t.language
     ),
@@ -697,6 +865,8 @@ export const agentTestRun = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece. Nula solo mientras la migración la rellena. */
+    brandId: text("brand_id").references(() => brand.id),
     status: text("status", { enum: ["running", "done", "failed"] })
       .notNull()
       .default("running"),
@@ -706,9 +876,9 @@ export const agentTestRun = pgTable(
     finishedAt: timestamp("finished_at"),
   },
   (t) => [
-    // Lock de concurrencia en BD: máximo 1 corrida activa por organización.
-    uniqueIndex("test_run_org_running_uq")
-      .on(t.organizationId)
+    // Lock de concurrencia en BD: máximo 1 corrida activa por marca (024).
+    uniqueIndex("test_run_org_brand_running_uq")
+      .on(t.organizationId, t.brandId)
       .where(sql`${t.status} = 'running'`),
     index("test_run_org_idx").on(t.organizationId, t.startedAt),
   ]
@@ -730,6 +900,10 @@ export const calendarSettings = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece (NOT NULL desde 0024). */
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id),
     /** `{"mon":[{"start":"09:00","end":"18:00"}]}` — hora de PARED, no UTC. */
     weeklyHours: jsonb("weekly_hours").notNull(),
     slotMinutes: integer("slot_minutes").notNull().default(30),
@@ -755,7 +929,7 @@ export const calendarSettings = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("calendar_settings_org_uq").on(t.organizationId)]
+  (t) => [uniqueIndex("calendar_settings_brand_uq").on(t.brandId)]
 );
 
 /**
@@ -769,6 +943,10 @@ export const booking = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece (NOT NULL desde 0024). */
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id),
     kind: text("kind", { enum: ["session", "block"] })
       .notNull()
       .default("session"),
@@ -833,8 +1011,8 @@ export const booking = pgTable(
      * alternativas frescas. Las citas de prueba quedan fuera: no consumen la
      * agenda real.
      */
-    uniqueIndex("booking_org_active_slot_uq")
-      .on(t.organizationId, t.scheduledAt)
+    uniqueIndex("booking_org_brand_active_slot_uq")
+      .on(t.organizationId, t.brandId, t.scheduledAt)
       .where(
         sql`${t.status} in ('agendada','realizada') and ${t.isTest} = false`
       ),
@@ -1060,6 +1238,10 @@ export const capiSettings = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca a la que pertenece (NOT NULL desde 0024). */
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id),
     datasetId: text("dataset_id").notNull(),
     tokenCipher: text("token_cipher").notNull(),
     tokenIv: text("token_iv").notNull(),
@@ -1081,7 +1263,7 @@ export const capiSettings = pgTable(
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("capi_settings_org_uq").on(t.organizationId)]
+  (t) => [uniqueIndex("capi_settings_brand_uq").on(t.brandId)]
 );
 
 // T1.1/T1.6 — configuración de IA por organización y medición de uso.
@@ -1101,6 +1283,8 @@ export const replyVariant = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca dueña de la información; null ⇒ compartida por todas las marcas. */
+    brandId: text("brand_id").references(() => brand.id),
     key: text("key").notNull(),
     text: text("text").notNull(),
     /** owner = escrita a mano · mined = sacada de chats reales · ai = generada. */
@@ -1159,6 +1343,8 @@ export const catalogItem = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca dueña de la información; null ⇒ compartida por todas las marcas. */
+    brandId: text("brand_id").references(() => brand.id),
     title: text("title").notNull(),
     description: text("description"),
     /** Texto libre: "S/ 80 el millar". El bot lo cita tal cual. */

@@ -195,3 +195,26 @@ export function shouldDiscardStale(input: {
   if (input.isTest) return false;
   return input.hasNewerInbound && input.discards < MAX_STALE_DISCARDS;
 }
+
+// ---------------------------------------------------------------------------
+// 025 — Modo operaciones
+// ---------------------------------------------------------------------------
+
+/**
+ * Con el servicio en curso el agente no vende ni agenda ni mueve el trato:
+ * enviar un archivo del catálogo u ofrecer/reservar horarios pasa a una
+ * persona; mover de etapa se reduce a su respuesta (si trae). Lo demás pasa
+ * tal cual. Pura: el turno la aplica a la acción final.
+ */
+export function restrictToOperations(action: AgentActionType): AgentActionType {
+  switch (action.action) {
+    case "send_product":
+    case "offer_slots":
+    case "book_slot":
+      return { action: "handoff", reason: "operaciones: pedido fuera de la logística del servicio" };
+    case "move_stage":
+      return action.reply ? { action: "reply", text: action.reply } : { action: "none" };
+    default:
+      return action;
+  }
+}

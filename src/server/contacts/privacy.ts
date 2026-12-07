@@ -10,12 +10,20 @@ import { mediaFilePath } from "@/server/whatsapp/media";
 /**
  * 020 (FR-7, FR-9, FR-10) — Privacidad del contacto: descarga de todo lo que
  * el CRM guarda, borrado definitivo y baja manual.
+ *
+ * 023 — Aquí, y solo aquí, lead y conversación se buscan por contacto SIN
+ * marca: los datos de la persona son suyos en todas las marcas de la empresa,
+ * y la descarga y el borrado los recorren todos (sin límite de uno). Es una
+ * excepción justificada de `tests/unit/brand-lookup-guard.test.ts`.
  */
 
 export type ContactExport = {
   exportedAt: string;
   contact: Record<string, unknown>;
+  /** El primer lead; se conserva por compatibilidad con descargas previas. */
   lead: Record<string, unknown> | null;
+  /** 023: todos los leads del contacto, uno por marca. */
+  leads: Record<string, unknown>[];
   stageHistory: Record<string, unknown>[];
   conversations: {
     id: string;
@@ -75,8 +83,7 @@ export async function exportContact(
         organizationId,
         eq(schema.lead.contactId, contactId)
       )
-    )
-    .limit(1);
+    );
 
   const stageHistory = await db
     .select()
@@ -188,6 +195,7 @@ export async function exportContact(
       updatedAt: contact.updatedAt.toISOString(),
     },
     lead: leadRows[0] ? { ...leadRows[0] } : null,
+    leads: leadRows.map((l) => ({ ...l })),
     stageHistory: stageHistory.map((e) => ({ ...e })),
     conversations: convs.map((c) => ({
       id: c.id,

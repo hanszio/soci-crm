@@ -14,8 +14,9 @@ vi.mock("@/lib/meta/client", async (importOriginal) => {
 });
 
 vi.mock("@/server/whatsapp/credentials", () => ({
-  getCredentialsByOrg: async () => ({
+  getCredentialsByBrand: async () => ({
     organizationId: "org_1",
+    brandId: "br_1",
     phoneNumberId: "pn_1",
     token: "tok",
     status: "active",
@@ -59,6 +60,7 @@ function row(optedOutAt: Date | null) {
       conversation: {
         id: "cv_1",
         organizationId: "org_1",
+        brandId: "br_1",
         isTest: false,
         channel: "whatsapp",
         lastInboundAt: new Date(),

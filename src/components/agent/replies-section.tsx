@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { withBrand } from "@/components/brand-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -26,19 +27,19 @@ const SOURCE_LABEL: Record<Variant["source"], string> = {
   ai: "Sugerida",
 };
 
-export function RepliesSection() {
+export function RepliesSection({ brandId }: { brandId: string | null }) {
   const [groups, setGroups] = useState<KeyGroup[] | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
 
-  async function refresh() {
-    const res = await fetch("/api/reply-variants").catch(() => null);
+  const refresh = useCallback(async () => {
+    const res = await fetch(withBrand("/api/reply-variants", brandId)).catch(() => null);
     if (!res?.ok) return setGroups([]);
     setGroups(((await res.json()) as { keys: KeyGroup[] }).keys);
-  }
+  }, [brandId]);
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [refresh]);
 
   async function add(key: string) {
     const text = (drafts[key] ?? "").trim();
@@ -80,6 +81,7 @@ export function RepliesSection() {
           Varias formas de decir lo mismo. El asistente elige una distinta cada
           vez y no repite dentro de la misma conversación. Si no escribes las
           tuyas, usa las de fábrica. Puedes usar {"{negocio}"} y {"{agente}"}.
+          {brandId && " Las que agregues aquí valen para todas las marcas."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">

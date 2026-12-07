@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { apiError, parseBody, withAuth } from "@/lib/api";
+import { apiError, forbidUnless, parseBody, withAuth } from "@/lib/api";
 import { deleteVariant, updateVariant } from "@/server/replies/bank";
 
 export const dynamic = "force-dynamic";
@@ -12,9 +12,8 @@ const patchSchema = z.object({
 });
 
 export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
-  if (session.role !== "owner" && session.role !== "admin") {
-    return apiError(403, "forbidden", "Solo el propietario o un admin editan las respuestas");
-  }
+  const denied = forbidUnless(session, "agent.manage", "Solo el propietario o un admin editan las respuestas");
+  if (denied) return denied;
   const { id } = await ctx.params;
   const body = await parseBody(req, patchSchema);
   if (!body.ok) return body.response;
@@ -23,9 +22,8 @@ export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
 });
 
 export const DELETE = withAuth(async (session, _req: Request, ctx: Params) => {
-  if (session.role !== "owner" && session.role !== "admin") {
-    return apiError(403, "forbidden", "Solo el propietario o un admin editan las respuestas");
-  }
+  const denied = forbidUnless(session, "agent.manage", "Solo el propietario o un admin editan las respuestas");
+  if (denied) return denied;
   const { id } = await ctx.params;
   const ok = await deleteVariant(session.organizationId, id);
   return ok ? Response.json({ ok: true }) : apiError(404, "not_found", "Variante no encontrada");

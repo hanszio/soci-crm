@@ -9,6 +9,8 @@ import { Button } from "@/components/ui/button";
 import type { ConversationDto, MessageDto } from "@/lib/types";
 import { CHANNEL_LABEL, type Channel } from "@/lib/channels";
 import { ChannelBadge } from "@/components/channel-badge";
+import { BrandChip } from "@/components/brand-chip";
+import { useBrands } from "@/components/brand-picker";
 import { useEvents } from "@/components/use-events";
 import { ConversationList } from "./conversation-list";
 import { MessageThread } from "./message-thread";
@@ -38,6 +40,7 @@ const isWideEnoughForPanel = () =>
 
 export function InboxClient({ channels }: { channels: readonly Channel[] }) {
   const multiChannel = channels.length > 1;
+  const { brands, multi: multiBrand } = useBrands();
   const [conversations, setConversations] = useState<ConversationDto[] | null>(
     null
   );
@@ -111,11 +114,14 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
   // Enlace directo desde Contactos/Pipeline: /inbox?contact=<id>
   const searchParams = useSearchParams();
   const contactParam = searchParams.get("contact");
+  const conversationParam = searchParams.get("conversation");
   useEffect(() => {
     if (!contactParam || selectedIdRef.current) return;
-    const match = conversations?.find((c) => c.contact.id === contactParam);
+    const match =
+      conversations?.find((c) => c.id === conversationParam) ??
+      conversations?.find((c) => c.contact.id === contactParam);
     if (match) select(match.id);
-  }, [contactParam, conversations, select]);
+  }, [contactParam, conversationParam, conversations, select]);
 
   useEvents({
     onMessageNew: ({ conversationId, message }) => {
@@ -288,6 +294,7 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
         <ConversationList
           conversations={conversations}
           channels={channels}
+          brands={brands}
           selectedId={selectedId}
           onSelect={select}
           onSeeded={() => void refetchConversations()}
@@ -321,6 +328,7 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
                   <p className="flex min-w-0 items-center gap-1.5 text-[15px] font-bold leading-tight tracking-tight">
                     {multiChannel && <ChannelBadge channel={selected.channel} />}
                     <span className="truncate">{selected.contact.name}</span>
+                    {multiBrand && <BrandChip brand={selected.brand} />}
                   </p>
                   <p
                     className={cn(

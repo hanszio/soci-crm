@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   Info,
   ShieldCheck,
 } from "lucide-react";
+import { BrandScope } from "@/components/brand-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,6 +22,11 @@ type Connection = {
   verifiedName: string | null;
   status: "connected" | "reconnect_required";
   tokenLast4: string;
+  /** 026: coexistencia con la app WhatsApp Business. */
+  coexistence?: {
+    onboardingMode: "manual" | "coexistence";
+    disconnection: { event: string; reason: string | null } | null;
+  };
 };
 
 type WebhookInfo = {
@@ -31,6 +37,10 @@ type WebhookInfo = {
 };
 
 export function WhatsappWizard() {
+  return <BrandScope>{(brandId) => <BrandNumber brandId={brandId} />}</BrandScope>;
+}
+
+function BrandNumber({ brandId }: { brandId: string | null }) {
   const [connection, setConnection] = useState<Connection | null>(null);
   const [webhook, setWebhook] = useState<WebhookInfo | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -40,10 +50,17 @@ export function WhatsappWizard() {
       fetch("/api/settings/whatsapp").then((r) => (r.ok ? r.json() : null)),
       fetch("/api/settings/webhook").then((r) => (r.ok ? r.json() : null)),
     ]).catch(() => [null, null]);
-    if (c) setConnection(c.connection);
+    if (c) {
+      // 023: el número de la marca elegida; sin marca, el de siempre.
+      const own = brandId
+        ? (c.connections as { brandId: string; connection: Connection | null }[])
+            .find((x) => x.brandId === brandId)?.connection ?? null
+        : c.connection;
+      setConnection(own);
+    }
     if (w) setWebhook(w);
     setLoaded(true);
-  }, []);
+  }, [brandId]);
 
   useEffect(() => {
     void refetch();
@@ -58,15 +75,31 @@ export function WhatsappWizard() {
       {connection?.status === "reconnect_required" && (
         <div className="flex items-start gap-2 rounded-lg border border-danger-soft bg-danger-tint p-4 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
-          <div>
-            <p className="font-medium text-danger-text">
-              El token de WhatsApp expiró o fue revocado.
-            </p>
-            <p className="text-danger-text opacity-80">
-              Los envíos están pausados. Pega un token nuevo abajo y prueba la
-              conexión para reconectar.
-            </p>
-          </div>
+          {connection.coexistence?.disconnection ? (
+            <div>
+              <p className="font-medium text-danger-text">
+                El número se desconectó de la app WhatsApp Business.
+              </p>
+              <p className="text-danger-text opacity-80">
+                Meta avisó que la conexión se cortó
+                {connection.coexistence.disconnection.reason
+                  ? ` (${connection.coexistence.disconnection.reason})`
+                  : ""}
+                . Los envíos están pausados hasta que el número se vuelva a
+                conectar desde la app.
+              </p>
+            </div>
+          ) : (
+            <div>
+              <p className="font-medium text-danger-text">
+                El token de WhatsApp expiró o fue revocado.
+              </p>
+              <p className="text-danger-text opacity-80">
+                Los envíos están pausados. Pega un token nuevo abajo y prueba la
+                conexión para reconectar.
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -86,17 +119,201 @@ export function WhatsappWizard() {
         </div>
       )}
 
-      <ConnectForm existing={connection} onSaved={() => void refetch()} />
+      <EmbeddedSignupCard brandId={brandId} onSaved={() => void refetch()} />
+
+      <ConnectForm brandId={brandId} existing={connection} onSaved={() => void refetch()} />
 
       {webhook && <WebhookCard webhook={webhook} />}
     </div>
   );
 }
 
+type SignupConfig = { appId: string; configId: string; graphVersion: string };
+
+type FacebookSdk = {
+  init: (options: Record<string, unknown>) => void;
+  login: (
+    callback: (response: { authResponse?: { code?: string } | null }) => void,
+    options: Record<string, unknown>
+  ) => void;
+};
+
+declare global {
+  interface Window {
+    FB?: FacebookSdk;
+  }
+}
+
+const SDK_URL = "https://connect.facebook.net/en_US/sdk.js";
+
+/**
+ * 026 — Alta de un número que ya usa la app WhatsApp Business (Embedded
+ * Signup). Con `WA_EMBEDDED_SIGNUP` apagada la ruta da 404 y no se pinta nada.
+ * Meta entrega el código (callback de FB.login) y los identificadores (evento
+ * `message`) por separado y sin orden fijo: se envía cuando están los dos.
+ */
+function EmbeddedSignupCard({
+  brandId,
+  onSaved,
+}: {
+  brandId: string | null;
+  onSaved: () => void;
+}) {
+  const [config, setConfig] = useState<SignupConfig | null>(null);
+  const [ready, setReady] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const pending = useRef<{
+    code?: string;
+    wabaId?: string;
+    phoneNumberId?: string;
+  }>({});
+
+  useEffect(() => {
+    void fetch("/api/settings/whatsapp/embedded")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((c: SignupConfig | null) => setConfig(c))
+      .catch(() => null);
+  }, []);
+
+  const submit = useCallback(async () => {
+    const { code, wabaId, phoneNumberId } = pending.current;
+    if (!code || !wabaId) return;
+    pending.current = {};
+    const res = await fetch("/api/settings/whatsapp/embedded", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        code,
+        wabaId,
+        ...(phoneNumberId ? { phoneNumberId } : {}),
+        ...(brandId ? { brandId } : {}),
+      }),
+    }).catch(() => null);
+    setBusy(false);
+    if (!res?.ok) {
+      const data = (await res?.json().catch(() => null)) as {
+        error?: { message?: string };
+      } | null;
+      setError(data?.error?.message ?? "No se pudo conectar el número");
+      return;
+    }
+    onSaved();
+  }, [brandId, onSaved]);
+
+  useEffect(() => {
+    if (!config) return;
+    function onMessage(event: MessageEvent) {
+      if (!/^https:\/\/([a-z0-9-]+\.)*facebook\.com$/i.test(event.origin)) return;
+      let msg: {
+        type?: string;
+        event?: string;
+        data?: {
+          waba_id?: string;
+          messaging_account_ids?: string[];
+          phone_number_id?: string;
+          error_message?: string;
+        };
+      };
+      try {
+        msg = JSON.parse(String(event.data));
+      } catch {
+        return;
+      }
+      if (msg?.type !== "WA_EMBEDDED_SIGNUP") return;
+      if (msg.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING") {
+        // v5 manda `messaging_account_ids`; versiones previas, `waba_id`.
+        pending.current.wabaId =
+          msg.data?.waba_id ?? msg.data?.messaging_account_ids?.[0];
+        pending.current.phoneNumberId = msg.data?.phone_number_id;
+        void submit();
+      } else if (msg.event === "CANCEL" || msg.event === "ERROR") {
+        pending.current = {};
+        setBusy(false);
+        setError(msg.data?.error_message ?? "El alta se canceló antes de terminar");
+      }
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [config, submit]);
+
+  // El SDK se carga antes del clic: cargarlo dentro haría bloquear la ventana.
+  useEffect(() => {
+    if (!config) return;
+    const { appId, graphVersion } = config;
+    function init() {
+      window.FB?.init({ appId, autoLogAppEvents: true, xfbml: false, version: graphVersion });
+      setReady(Boolean(window.FB));
+    }
+    if (window.FB) {
+      init();
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = SDK_URL;
+    script.async = true;
+    script.crossOrigin = "anonymous";
+    script.onload = init;
+    script.onerror = () =>
+      setError("No se pudo cargar el inicio de sesión de Meta (¿bloqueador?)");
+    document.body.appendChild(script);
+  }, [config]);
+
+  if (!config) return null;
+
+  function start() {
+    if (!window.FB || !config) return;
+    pending.current = {};
+    setError(null);
+    setBusy(true);
+    window.FB.login(
+      (response) => {
+        const code = response.authResponse?.code;
+        if (!code) {
+          setBusy(false);
+          return;
+        }
+        pending.current.code = code;
+        void submit();
+      },
+      {
+        config_id: config.configId,
+        response_type: "code",
+        override_default_response_type: true,
+        extras: {
+          version: "v5",
+          setup: {},
+          featureType: "whatsapp_business_app_onboarding",
+        },
+      }
+    );
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Número que ya usas en WhatsApp Business</CardTitle>
+        <CardDescription>
+          El número sigue funcionando en la app del teléfono y además aquí. Ten
+          el teléfono a mano: tendrás que confirmar el alta desde la app.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        <Button disabled={!ready || busy} onClick={start}>
+          {busy ? "Esperando a Meta…" : "Conectar un número que ya uso en WhatsApp Business"}
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
 function ConnectForm({
+  brandId,
   existing,
   onSaved,
 }: {
+  brandId: string | null;
   existing: Connection | null;
   onSaved: () => void;
 }) {
@@ -122,7 +339,7 @@ function ConnectForm({
     const res = await fetch("/api/settings/whatsapp/test", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ phoneNumberId, token }),
+      body: JSON.stringify({ phoneNumberId, token, ...(brandId ? { brandId } : {}) }),
     }).catch(() => null);
     setTesting(false);
     if (!res) {
@@ -149,7 +366,12 @@ function ConnectForm({
     const res = await fetch("/api/settings/whatsapp", {
       method: "PUT",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ wabaId, phoneNumberId, token }),
+      body: JSON.stringify({
+        wabaId,
+        phoneNumberId,
+        token,
+        ...(brandId ? { brandId } : {}),
+      }),
     }).catch(() => null);
     setSaving(false);
     if (!res?.ok) {

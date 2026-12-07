@@ -1,4 +1,5 @@
 import { desc, eq } from "drizzle-orm";
+import { scoped } from "@/lib/db/tenant";
 import { getDb, schema } from "@/lib/db";
 import { getEnv } from "@/lib/env";
 import { enqueue } from "@/server/jobs/queue";
@@ -16,6 +17,7 @@ export async function maybeRunAgentTurn(conversationId: string): Promise<void> {
   const convRows = await db
     .select({
       organizationId: schema.conversation.organizationId,
+      brandId: schema.conversation.brandId,
       aiEnabled: schema.conversation.aiEnabled,
       handoffAt: schema.conversation.handoffAt,
       handoffReason: schema.conversation.handoffReason,
@@ -37,7 +39,14 @@ export async function maybeRunAgentTurn(conversationId: string): Promise<void> {
       delayMaxSec: schema.agentProfile.delayMaxSec,
     })
     .from(schema.agentProfile)
-    .where(eq(schema.agentProfile.organizationId, conv.organizationId))
+    // 024: un perfil por marca; se toma el de la marca de la conversación.
+    .where(
+      scoped(
+        schema.agentProfile.organizationId,
+        conv.organizationId,
+        eq(schema.agentProfile.brandId, conv.brandId)
+      )
+    )
     .limit(1);
   const profile = profileRows[0];
   if (!profile?.enabled) return;

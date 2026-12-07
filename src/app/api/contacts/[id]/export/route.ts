@@ -1,4 +1,5 @@
 import { apiError, withAuth } from "@/lib/api";
+import { can } from "@/lib/auth/permissions";
 import { exportContact } from "@/server/contacts/privacy";
 
 export const dynamic = "force-dynamic";
@@ -7,7 +8,7 @@ type Params = { params: Promise<{ id: string }> };
 
 /** Descarga todo lo que el CRM guarda del contacto (solo owner y admin). */
 export const GET = withAuth(async (session, _req: Request, ctx: Params) => {
-  if (session.role !== "owner" && session.role !== "admin") {
+  if (!can(session, "contacts.privacy")) {
     return apiError(403, "forbidden", "[privacidad] Solo owner o admin pueden exportar");
   }
   const { id } = await ctx.params;

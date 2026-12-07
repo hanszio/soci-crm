@@ -41,6 +41,7 @@ export const REPLY_KEYS = [
   "baja_confirmada",
   "borrar_datos_recibido",
   "audio_no_entendido",
+  "recordatorio_servicio",
 ] as const;
 export type ReplyKey = (typeof REPLY_KEYS)[number];
 
@@ -68,6 +69,7 @@ export const REPLY_KEY_META: Record<ReplyKey, { label: string; hint: string; gro
   baja_confirmada: { group: "Otros", label: "Baja confirmada", hint: "Cuando el cliente pide que no le escriban más." },
   borrar_datos_recibido: { group: "Otros", label: "Solicitud de borrado recibida", hint: "Cuando el cliente pide que borren sus datos. Usa {negocio}." },
   audio_no_entendido: { group: "Otros", label: "Nota de voz no entendida", hint: "Cuando llega una nota de voz que no se pudo entender." },
+  recordatorio_servicio: { group: "Otros", label: "Recordatorio del servicio", hint: "El día anterior al inicio del servicio vendido. Usa {negocio}." },
 };
 
 const USTED: Record<ReplyKey, string[]> = {
@@ -169,6 +171,13 @@ const USTED: Record<ReplyKey, string[]> = {
     "Perdone, el audio no se entendió. ¿Me lo escribe, por favor?",
     "No pude entender la nota de voz, ¿me la puede enviar por escrito?",
   ],
+  recordatorio_servicio: [
+    "Le recordamos que su servicio con {negocio} empieza mañana. Cualquier consulta, escríbanos por aquí.",
+    "Mañana empieza su servicio con {negocio}. Si necesita algo antes, estamos por aquí.",
+    "Un recordatorio de {negocio}: su servicio comienza mañana. Quedamos atentos a cualquier duda.",
+    "Todo listo para mañana: su servicio con {negocio} empieza ese día. Escríbanos si necesita algo.",
+    "Le escribimos de {negocio} para recordarle que su servicio es mañana. Cualquier duda, por aquí.",
+  ],
 };
 
 const TU: Record<ReplyKey, string[]> = {
@@ -255,6 +264,13 @@ const TU: Record<ReplyKey, string[]> = {
     "Perdona, el audio no se entendió. ¿Me lo escribes, por favor?",
     "No pude entender la nota de voz, ¿me la puedes enviar por escrito?",
   ],
+  recordatorio_servicio: [
+    "Te recordamos que tu servicio con {negocio} empieza mañana. Cualquier consulta, escríbenos por aquí.",
+    "Mañana empieza tu servicio con {negocio}. Si necesitas algo antes, estamos por aquí.",
+    "Un recordatorio de {negocio}: tu servicio comienza mañana. Quedamos atentos a cualquier duda.",
+    "Todo listo para mañana: tu servicio con {negocio} empieza ese día. Escríbenos si necesitas algo.",
+    "Te escribimos de {negocio} para recordarte que tu servicio es mañana. Cualquier duda, por aquí.",
+  ],
 };
 
 /** 021 — Variantes de fábrica en inglés. Un solo registro: el inglés no distingue trato. */
@@ -333,6 +349,13 @@ const EN: Record<ReplyKey, string[]> = {
     "Sorry, the audio wasn't clear. Could you type it, please?",
     "I couldn't understand the voice note, could you send it in writing?",
   ],
+  recordatorio_servicio: [
+    "A reminder from {negocio}: your service starts tomorrow. Any questions, just write to us here.",
+    "Your service with {negocio} begins tomorrow. If you need anything before then, we're here.",
+    "Just a reminder that your service with {negocio} is tomorrow. Let us know if you have any questions.",
+    "All set for tomorrow: your service with {negocio} starts then. Write to us if you need anything.",
+    "Hi from {negocio}! Your service starts tomorrow. Any questions, reply here.",
+  ],
 };
 
 /** 021 — Variantes de fábrica en portugués de Brasil (trato con «você»). */
@@ -410,6 +433,13 @@ const PT: Record<ReplyKey, string[]> = {
     "Não consegui entender o áudio. Pode escrever sua mensagem, por favor?",
     "Desculpe, o áudio não ficou claro. Pode escrever, por favor?",
     "Não consegui entender o áudio, pode me enviar por escrito?",
+  ],
+  recordatorio_servicio: [
+    "Um lembrete da {negocio}: seu serviço começa amanhã. Qualquer dúvida, é só escrever por aqui.",
+    "Amanhã começa seu serviço com a {negocio}. Se precisar de algo antes, estamos por aqui.",
+    "Passando para lembrar que seu serviço com a {negocio} é amanhã. Qualquer dúvida, fale com a gente.",
+    "Tudo pronto para amanhã: seu serviço com a {negocio} começa nesse dia. Escreva se precisar de algo.",
+    "Olá, aqui é a {negocio}! Seu serviço começa amanhã. Qualquer dúvida, responda por aqui.",
   ],
 };
 

@@ -8,7 +8,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
-import { organization } from "../schema";
+import { brand, organization } from "../schema";
 
 /**
  * 019 — Conocimiento documental. Una fuente es un documento del negocio (una
@@ -23,7 +23,16 @@ export const knowledgeSource = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca dueña de la información; null ⇒ compartida por todas las marcas. */
+    brandId: text("brand_id").references(() => brand.id),
     kind: text("kind", { enum: ["text", "url"] }).notNull(),
+    /**
+     * 025 — A quién sirve: `ventas` (turno normal), `operaciones` (cliente con
+     * servicio en curso) o `ambos`.
+     */
+    audience: text("audience", { enum: ["ventas", "operaciones", "ambos"] })
+      .notNull()
+      .default("ambos"),
     title: text("title").notNull(),
     /** Solo en `url`: la dirección de la página, ya normalizada. */
     url: text("url"),
@@ -58,6 +67,8 @@ export const knowledgeChunk = pgTable(
     organizationId: text("organization_id")
       .notNull()
       .references(() => organization.id, { onDelete: "cascade" }),
+    /** 023: marca dueña de la información; null ⇒ compartida por todas las marcas. */
+    brandId: text("brand_id").references(() => brand.id),
     sourceId: text("source_id")
       .notNull()
       .references(() => knowledgeSource.id, { onDelete: "cascade" }),

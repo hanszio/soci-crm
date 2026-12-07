@@ -6,6 +6,7 @@ export function publicSource(s: KnowledgeSource) {
   return {
     id: s.id,
     kind: s.kind,
+    audience: s.audience,
     title: s.title,
     url: s.url,
     siteUrl: s.siteUrl,

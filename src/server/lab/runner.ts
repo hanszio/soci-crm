@@ -1,7 +1,9 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull, or } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { publish } from "@/server/events/bus";
+import { getBrand, getDefaultBrand } from "@/server/brands";
+import { scoped } from "@/lib/db/tenant";
 import { runAgentTurn } from "@/server/ai/pipeline";
 import { renderKb } from "@/server/ai/prompts";
 import { allChunkTexts } from "@/server/knowledge/retrieve";
@@ -26,13 +28,20 @@ const RUN_TIMEOUT_MS = 10 * 60 * 1000;
 
 export class RunConflictError extends Error {}
 
-export async function startRun(organizationId: string): Promise<string> {
+export async function startRun(
+  organizationId: string,
+  requestedBrandId?: string
+): Promise<string> {
   const db = getDb();
+  // 023: la corrida evalúa una marca; sin ella, la de por defecto.
+  const { id: brandId } = requestedBrandId
+    ? await getBrand(organizationId, requestedBrandId)
+    : await getDefaultBrand(organizationId);
   let runId: string;
   try {
     const inserted = await db
       .insert(schema.agentTestRun)
-      .values({ id: newId("testRun"), organizationId, status: "running" })
+      .values({ id: newId("testRun"), organizationId, brandId, status: "running" })
       .returning();
     runId = inserted[0]!.id;
   } catch (err) {
@@ -54,7 +63,7 @@ export async function startRun(organizationId: string): Promise<string> {
   );
 
   // Fire-and-forget in-process: el POST regresa ya; el progreso va por SSE.
-  void executeRun(runId, organizationId).catch(async (err) => {
+  void executeRun(runId, organizationId, brandId).catch(async (err) => {
     console.error("[lab] corrida falló:", err);
     await failRun(runId, organizationId, String(err));
   });
@@ -64,7 +73,8 @@ export async function startRun(organizationId: string): Promise<string> {
 
 async function executeRun(
   runId: string,
-  organizationId: string
+  organizationId: string,
+  brandId: string
 ): Promise<void> {
   const timeout = new Promise<never>((_, reject) =>
     setTimeout(
@@ -73,7 +83,7 @@ async function executeRun(
     )
   );
   try {
-    await Promise.race([runAllCases(runId, organizationId), timeout]);
+    await Promise.race([runAllCases(runId, organizationId, brandId), timeout]);
   } catch (err) {
     await failRun(runId, organizationId, String(err));
   }
@@ -81,7 +91,8 @@ async function executeRun(
 
 async function runAllCases(
   runId: string,
-  organizationId: string
+  organizationId: string,
+  brandId: string
 ): Promise<void> {
   const db = getDb();
   const cases = await db
@@ -93,11 +104,17 @@ async function runAllCases(
   const kbEntries = await db
     .select()
     .from(schema.kbEntry)
-    .where(eq(schema.kbEntry.organizationId, organizationId));
+    .where(
+      scoped(
+        schema.kbEntry.organizationId,
+        organizationId,
+        or(eq(schema.kbEntry.brandId, brandId), isNull(schema.kbEntry.brandId))
+      )
+    );
   // 019 — El juez evalúa contra TODO lo que el agente puede saber: las fichas
   // y los documentos. Sin esto marcaría como "fuera de KB" una respuesta
   // correcta sacada de la web del negocio.
-  const documents = await allChunkTexts(organizationId, JUDGE_DOCUMENTS_BUDGET).catch(() => "");
+  const documents = await allChunkTexts(organizationId, JUDGE_DOCUMENTS_BUDGET, brandId).catch(() => "");
   const kbText = [renderKb(kbEntries), documents ? `DOCUMENTOS DEL NEGOCIO:\n${documents}` : ""]
     .filter(Boolean)
     .join("\n\n");
@@ -105,7 +122,13 @@ async function runAllCases(
   const profileRows = await db
     .select()
     .from(schema.agentProfile)
-    .where(eq(schema.agentProfile.organizationId, organizationId))
+    .where(
+      scoped(
+        schema.agentProfile.organizationId,
+        organizationId,
+        eq(schema.agentProfile.brandId, brandId)
+      )
+    )
     .limit(1);
   const profile = profileRows[0];
   const behaviorText = profile
@@ -134,7 +157,8 @@ async function runAllCases(
 
     const { transcript, conversationId } = await runConversation(
       organizationId,
-      persona
+      persona,
+      brandId
     );
 
     const outcome = await judgeCase({
@@ -179,7 +203,8 @@ async function runAllCases(
 /** Conversa el guion completo contra el agente real; corta al primer handoff. */
 async function runConversation(
   organizationId: string,
-  persona: Persona
+  persona: Persona,
+  brandId: string
 ): Promise<{
   transcript: { role: "cliente" | "agente"; text: string }[];
   conversationId: string;
@@ -193,6 +218,7 @@ async function runConversation(
   await db.insert(schema.conversation).values({
     id: convId,
     organizationId,
+    brandId,
     contactId,
     isTest: true,
     aiEnabled: true,

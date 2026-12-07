@@ -1,6 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
+import { scoped } from "@/lib/db/tenant";
 import { apiError } from "@/lib/api";
+import { getBrand, getDefaultBrand, listBrands } from "@/server/brands";
 import { requireBotKey, resolveInstanceOrg } from "@/server/bot/auth";
 import { serializeFicha } from "@/server/bot/ficha";
 import { isWindowOpen, windowRemainingMs } from "@/server/inbox/window";
@@ -10,6 +12,11 @@ export const dynamic = "force-dynamic";
 /**
  * Contexto conversacional para un cerebro externo (solo lectura).
  * GET /api/bot/context?identity=... | ?waIdentity=... | ?conversationId=...
+ *
+ * 023: el mismo contacto tiene una conversación y un lead por marca. Con
+ * `identity`, `brandSlug` elige la marca; es obligatorio si el contacto tiene
+ * más de una conversación (si falta, 409 `brand_required` con la lista). La
+ * respuesta dice siempre de qué marca es (`brand`).
  *
  * `identity` es el nombre neutro (hay contactos que no son de WhatsApp).
  * `waIdentity` se mantiene aceptado y presente en la respuesta porque es
@@ -51,8 +58,9 @@ export async function GET(req: Request) {
         eq(schema.conversation.contactId, schema.contact.id)
       )
       .where(
-        and(
-          eq(schema.conversation.organizationId, organizationId),
+        scoped(
+          schema.conversation.organizationId,
+          organizationId,
           eq(schema.conversation.id, conversationId)
         )
       )
@@ -64,14 +72,26 @@ export async function GET(req: Request) {
       .select()
       .from(schema.contact)
       .where(
-        and(
-          eq(schema.contact.organizationId, organizationId),
+        scoped(
+          schema.contact.organizationId,
+          organizationId,
           eq(schema.contact.waIdentity, waIdentity)
         )
       )
       .limit(1);
     contact = contacts[0];
     if (contact) {
+      const brands = await listBrands(organizationId);
+      const slug = url.searchParams.get("brandSlug");
+      // `brandId` se sigue aceptando junto al slug.
+      const brandId = url.searchParams.get("brandId");
+      const wanted =
+        slug || brandId
+          ? brands.find((b) => (slug ? b.slug === slug : b.id === brandId))
+          : undefined;
+      if ((slug || brandId) && !wanted) {
+        return apiError(404, "brand_not_found", "La marca no existe en esta empresa");
+      }
       // La conversación del Laboratorio jamás se resuelve por identidad: ese
       // camino es para el bot de producción, que nunca debe hablarle a un
       // cliente simulado.
@@ -79,14 +99,32 @@ export async function GET(req: Request) {
         .select()
         .from(schema.conversation)
         .where(
-          and(
-            eq(schema.conversation.organizationId, organizationId),
+          scoped(
+            schema.conversation.organizationId,
+            organizationId,
             eq(schema.conversation.contactId, contact.id),
+            wanted ? eq(schema.conversation.brandId, wanted.id) : undefined,
             eq(schema.conversation.isTest, false)
           )
-        )
-        .limit(1);
-      conversation = convs[0];
+        );
+      // Las de una marca archivada no obligan a nadie a elegir.
+      const vivas = convs.filter((c) => brands.some((b) => b.id === c.brandId));
+      if (vivas.length > 1) {
+        return Response.json(
+          {
+            error: {
+              code: "brand_required",
+              message: "El contacto tiene conversaciones en varias marcas: indica brandSlug",
+            },
+            conversations: vivas.map((c) => {
+              const { id, slug, name } = brands.find((b) => b.id === c.brandId)!;
+              return { conversationId: c.id, brand: { id, slug, name } };
+            }),
+          },
+          { status: 409 }
+        );
+      }
+      conversation = vivas[0];
     }
   }
 
@@ -94,6 +132,10 @@ export async function GET(req: Request) {
     return apiError(404, "not_found", "Conversación no encontrada");
   }
 
+  const brand = await getBrand(
+    organizationId,
+    conversation.brandId ?? (await getDefaultBrand(organizationId)).id
+  );
   const leadRows = await db
     .select({ lead: schema.lead, stage: schema.pipelineStage })
     .from(schema.lead)
@@ -102,14 +144,17 @@ export async function GET(req: Request) {
       eq(schema.lead.stageId, schema.pipelineStage.id)
     )
     .where(
-      and(
-        eq(schema.lead.organizationId, organizationId),
-        eq(schema.lead.contactId, contact.id)
+      scoped(
+        schema.lead.organizationId,
+        organizationId,
+        eq(schema.lead.contactId, contact.id),
+        eq(schema.lead.brandId, brand.id)
       )
     )
     .limit(1);
 
   return Response.json({
+    brand: { id: brand.id, slug: brand.slug, name: brand.name },
     contact: {
       id: contact.id,
       name: contact.name,

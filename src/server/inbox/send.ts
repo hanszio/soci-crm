@@ -4,7 +4,7 @@ import { newId } from "@/lib/db/ids";
 import { graphRequest, MetaApiError, normalizeRecipient } from "@/lib/meta/client";
 import { publish } from "@/server/events/bus";
 import {
-  getCredentialsByOrg,
+  getCredentialsByBrand,
   markReconnectRequired,
   type Credentials,
 } from "@/server/whatsapp/credentials";
@@ -225,7 +225,12 @@ async function prepareSend(
     );
   }
 
-  const credentials = await getCredentialsByOrg(organizationId);
+  // 023: sale por el número de la marca de la conversación. Sin marca o sin
+  // número en esa marca no se envía: jamás se cae al número de otra marca.
+  const brandId = row.conversation.brandId;
+  const credentials = brandId
+    ? await getCredentialsByBrand(organizationId, brandId)
+    : null;
   if (!credentials) {
     throw new SendError("not_connected", "No hay número de WhatsApp conectado");
   }
@@ -439,7 +444,7 @@ export async function sendMediaMessage(input: {
       sendErr = err;
     } else if (err instanceof MetaApiError && err.isAuthError) {
       // Mismo criterio que el texto: SOLO 401/código 190 (fix 2026-08-04).
-      await markReconnectRequired(input.organizationId);
+      await markReconnectRequired(input.organizationId, credentials!.brandId);
       sendErr = new SendError(
         "reconnect_required",
         "El token de WhatsApp expiró: reconecta el número en Configuración"
@@ -560,7 +565,10 @@ export async function callGraphSend(
   } catch (err) {
     if (err instanceof MetaApiError) {
       if (err.isAuthError) {
-        await markReconnectRequired(credentials.organizationId);
+        await markReconnectRequired(
+          credentials.organizationId,
+          credentials.brandId
+        );
         throw new SendError(
           "reconnect_required",
           "El token de WhatsApp expiró: reconecta el número en Configuración"

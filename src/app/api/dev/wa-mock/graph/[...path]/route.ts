@@ -5,6 +5,7 @@ import {
   nextOutboundWamid,
   type MockTemplate,
 } from "@/server/dev/wa-mock-state";
+import { smbAppDataCalls } from "../../coexistence/store";
 
 /**
  * Imitación de la Graph API (contrato mocks.md). El cliente real apunta aquí
@@ -63,6 +64,25 @@ export async function GET(req: Request, ctx: Params) {
   const path = normalizePath((await ctx.params).path);
   const token = bearerToken(req);
   if (token.endsWith("-invalid")) return invalidTokenResponse();
+
+  // 026 — GET oauth/access_token: canje del código de Embedded Signup. Un
+  // código terminado en "-invalid" reproduce el código vencido o ya usado.
+  if (path.join("/") === "oauth/access_token") {
+    const q = new URL(req.url).searchParams;
+    const code = q.get("code") ?? "";
+    if (!q.get("client_id") || !q.get("client_secret") || !code || code.endsWith("-invalid")) {
+      return Response.json(
+        { error: { message: "This authorization code has expired.", type: "OAuthException", code: 100, fbtrace_id: "mock" } },
+        { status: 400 }
+      );
+    }
+    return Response.json({ access_token: `tok-es-${code}`, token_type: "bearer" });
+  }
+
+  // 026 — GET {wabaId}/phone_numbers: cuando el evento no trae el número.
+  if (path.length === 2 && path[1] === "phone_numbers") {
+    return Response.json({ data: [{ id: `PN-${path[0]}`, is_on_biz_app: true }] });
+  }
 
   // GET {wabaId}/message_templates → lista para el sync
   if (path.length === 2 && path[1] === "message_templates") {
@@ -308,6 +328,31 @@ export async function POST(req: Request, ctx: Params) {
     };
     state.templates.push(tpl);
     return Response.json({ id: tpl.id, status: "PENDING", category: tpl.category });
+  }
+
+  // 026 — POST {phoneNumberId}/smb_app_data: sincronización de coexistencia.
+  // Como Meta, cada tipo se acepta UNA vez por número; la segunda, error.
+  if (path.length === 2 && path[1] === "smb_app_data") {
+    const syncType = String(body.sync_type ?? "");
+    if (
+      body.messaging_product !== "whatsapp" ||
+      (syncType !== "smb_app_state_sync" && syncType !== "history")
+    ) {
+      return Response.json(
+        { error: { message: "(#100) Invalid parameter: sync_type", type: "OAuthException", code: 100, fbtrace_id: "mock" } },
+        { status: 400 }
+      );
+    }
+    const calls = smbAppDataCalls();
+    if (calls.some((c) => c.phoneNumberId === path[0] && c.syncType === syncType)) {
+      return Response.json(
+        { error: { message: `(#100) ${syncType} ya se sincronizó para este número`, type: "OAuthException", code: 100, fbtrace_id: "mock" } },
+        { status: 400 }
+      );
+    }
+    const requestId = `smbreq_${nextN()}`;
+    calls.push({ phoneNumberId: path[0]!, syncType, requestId, at: new Date().toISOString() });
+    return Response.json({ messaging_product: "whatsapp", request_id: requestId });
   }
 
   // POST {wabaId}/subscribed_apps → suscripción (con o sin override)

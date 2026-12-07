@@ -2,7 +2,7 @@
  * Self-test E2E de comportamiento — conduce la app real en localhost con los
  * mocks (wa-mock + ai-mock) por las superficies de usuario, en vez de darle
  * el guion al humano. Cubre tests/e2e/us-bsuid.md, tests/e2e/us-bot-api.md y
- * tests/e2e/us-reglas.md, entre otros.
+ * tests/e2e/us-reglas.md y tests/e2e/us-marcas.md, entre otros.
  *
  * Uso:
  *   1) app corriendo con WA_MOCK_ENABLED=true, META_GRAPH_BASE_URL → wa-mock,
@@ -986,6 +986,14 @@ async function main() {
   await atribucionChecks();
   await reglasChecks();
   await idiomasChecks();
+  await marcasChecks();
+  await atribucionMarcasChecks(); // 023 paso 9
+  await botMarcasChecks(); // 023 paso 11
+  await operacionesChecks(); // 023 paso 10a
+  await casaChecks(); // 023 paso 10c
+  await coexistenciaChecks(); // 023 paso 12a
+  await embeddedSignupChecks(); // 023 paso 12b
+  await plantillaMarcasChecks(); // 023 paso 13
 
   console.log(`\n===== ${checks - failures}/${checks} checks OK, ${failures} fallos =====`);
   process.exit(failures > 0 ? 1 : 0);
@@ -2743,4 +2751,1239 @@ async function idiomasBlock() {
     return (await textsTo(BAJA)).slice(before);
   })();
   ok("tras la baja el agente ya no le escribe", despues.length === 0, JSON.stringify(despues));
+}
+
+/* ============================================================
+ * 023 — Marcas: tres números en una empresa (tests/e2e/us-marcas.md)
+ *
+ * Empresa propia con tres marcas, cada una con su número y su agente. Un
+ * mensaje a cada número abre una conversación en la marca de ese número y la
+ * respuesta sale por ese mismo número; la misma persona escribiendo a dos
+ * números es un contacto con dos conversaciones y dos leads.
+ * ============================================================ */
+
+async function marcasChecks() {
+  console.log("\n== 023: marcas — empresa propia ==");
+  const OWNER = { email: "marcas-e2e@vocero.test", password: "password-e2e-123" };
+  const mainCookie = cookie;
+  const created = await api("/api/platform/organizations", {
+    method: "POST",
+    body: JSON.stringify({ name: "Marcas E2E", ownerEmail: OWNER.email, ownerPassword: OWNER.password, ownerName: "Dueña Marcas" }),
+  });
+  ok("la empresa propia del bloque se crea (201)", created.res.status === 201, JSON.stringify(created.json));
+  cookie = "";
+  const login = await api("/api/auth/sign-in/email", { method: "POST", body: JSON.stringify(OWNER) });
+  ok("su dueña inicia sesión", login.res.ok && cookie !== "", `status=${login.res.status}`);
+  if (!login.res.ok) {
+    cookie = mainCookie;
+    return;
+  }
+  try {
+    await marcasBlock();
+  } finally {
+    cookie = mainCookie;
+  }
+}
+
+async function marcasBlock() {
+  const RUN = Date.now().toString(36);
+  let n = 0;
+  // Cada marca con su agente: el saludo dice qué marca contestó.
+  const MARCAS = [
+    { pn: "PN-E2E-MARCA-1", nombre: "Marca Uno", agente: "Ana", saludo: "¡Hola! Soy Ana, de Marca Uno" },
+    { pn: "PN-E2E-MARCA-2", nombre: "Marca Dos", agente: "Beto", saludo: "¡Hola! Soy Beto, de Marca Dos" },
+    { pn: "PN-E2E-MARCA-3", nombre: "Marca Tres", agente: "Caro", saludo: "¡Hola! Soy Caro, de Marca Tres" },
+  ];
+
+  const inicial = (await api("/api/settings/whatsapp")).json?.connections ?? [];
+  ok("la empresa nace con una sola marca, la de por defecto", inicial.length === 1 && inicial[0]?.isDefault === true, JSON.stringify(inicial));
+  MARCAS[0].brandId = inicial[0]?.brandId;
+  // Paso 7: las marcas se crean con la API real (dueña o admin).
+  for (const m of MARCAS.slice(1)) {
+    const r = await api("/api/brands", { method: "POST", body: JSON.stringify({ name: m.nombre, color: "#0d5bff" }) });
+    m.brandId = r.json?.brand?.id;
+    ok(`se crea «${m.nombre}» con POST /api/brands`, r.res.status === 201 && typeof m.brandId === "string", JSON.stringify(r.json));
+  }
+  ok("las tres marcas tienen ids distintos", new Set(MARCAS.map((m) => m.brandId)).size === 3, JSON.stringify(MARCAS.map((m) => m.brandId)));
+  const listadas = (await api("/api/brands")).json?.brands ?? [];
+  ok("GET /api/brands lista las tres", MARCAS.every((m) => listadas.some((b) => b.id === m.brandId)), JSON.stringify(listadas.map((b) => b.name)));
+
+  // Con tres marcas, un ajuste sin marca no adivina: 422.
+  const sinMarca = await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ name: "Nadie" }) });
+  ok("con varias marcas, PUT del perfil sin brandId responde 422", sinMarca.res.status === 422 && sinMarca.json?.error?.code === "brand_required", `status=${sinMarca.res.status} ${JSON.stringify(sinMarca.json)}`);
+  // Cada marca con su agente: el PUT escribe solo el perfil de esa marca.
+  const base = { enabled: true, escalationMode: "humano", delayMinSec: 0, delayMaxSec: 0, jevMode: "off", guardMode: "on", languages: ["es", "en"] };
+  for (const m of MARCAS) {
+    const r = await api(`/api/agent/profile?brandId=${m.brandId}`, { method: "PUT", body: JSON.stringify({ ...base, name: m.agente, greeting: m.saludo }) });
+    ok(`${m.nombre}: perfil de su agente (${m.agente}) guardado`, r.res.ok, `status=${r.res.status} ${JSON.stringify(r.json)}`);
+  }
+  const perfiles = await Promise.all(MARCAS.map((m) => api(`/api/agent/profile?brandId=${m.brandId}`)));
+  ok(
+    "cada marca conserva su propio agente (el PUT no pisa a las otras)",
+    perfiles.every((p, i) => p.json?.profile?.name === MARCAS[i].agente && p.json?.brandId === MARCAS[i].brandId),
+    JSON.stringify(perfiles.map((p) => p.json?.profile?.name))
+  );
+
+  for (const m of MARCAS) {
+    const conn = await api("/api/settings/whatsapp", {
+      method: "PUT",
+      body: JSON.stringify({ wabaId: "WABA-E2E-MARCAS", phoneNumberId: m.pn, token: `tok-marcas-e2e-${m.agente}`, brandId: m.brandId }),
+    });
+    ok(`${m.pn} se conecta a «${m.nombre}»`, conn.res.ok && conn.json?.brandId === m.brandId, JSON.stringify(conn.json));
+  }
+  const conexiones = (await api("/api/settings/whatsapp")).json?.connections ?? [];
+  ok(
+    "la empresa queda con tres números, uno por marca",
+    MARCAS.every((m) => conexiones.find((c) => c.brandId === m.brandId)?.connection?.phoneNumberId === m.pn),
+    JSON.stringify(conexiones.map((c) => [c.brandName, c.connection?.phoneNumberId]))
+  );
+
+  console.log("\n== 023: camino infeliz — un número no cambia de marca a escondidas ==");
+  const robo = await api("/api/settings/whatsapp", {
+    method: "PUT",
+    body: JSON.stringify({ wabaId: "WABA-E2E-MARCAS", phoneNumberId: MARCAS[1].pn, token: "tok-marcas-e2e-robo", brandId: MARCAS[2].brandId }),
+  });
+  ok("conectar el número de una marca en otra se rechaza (409)", robo.res.status === 409, `status=${robo.res.status} ${JSON.stringify(robo.json)}`);
+  const trasRobo = (await api("/api/settings/whatsapp")).json?.connections ?? [];
+  ok(
+    "y ninguna marca perdió su número",
+    MARCAS.every((m) => trasRobo.find((c) => c.brandId === m.brandId)?.connection?.phoneNumberId === m.pn),
+    JSON.stringify(trasRobo.map((c) => [c.brandName, c.connection?.phoneNumberId]))
+  );
+
+  const tail = (from) => from.slice(-10);
+  async function repliesTo(from) {
+    const outbox = (await (await fetch(`${BASE}/api/dev/wa-mock/outbox`)).json()).outbox ?? [];
+    return outbox.filter((e) => String(e.to).endsWith(tail(from)) && e.type === "text");
+  }
+  // Escribe a un número y espera la respuesta nueva a ese remitente.
+  async function say(pn, from, text, tries = 60) {
+    const before = (await repliesTo(from)).length;
+    await api("/api/dev/wa-mock/inbound", {
+      method: "POST",
+      body: JSON.stringify({ phoneNumberId: pn, from, name: "Lead Marcas", text, waMessageId: `wamid.e2e.023.${RUN}.${n++}` }),
+    });
+    for (let i = 0; i < tries; i++) {
+      await sleep(500);
+      const r = await repliesTo(from);
+      if (r.length > before) return r[r.length - 1];
+    }
+    return null;
+  }
+  const tel = (d) => `5215588${String(Date.now()).slice(-4)}${d}`;
+
+  console.log("\n== 023: un mensaje a cada número (criterio 1) ==");
+  const convIds = [];
+  for (const [i, m] of MARCAS.entries()) {
+    const from = tel(String(i + 1));
+    const r = await say(m.pn, from, "Hola, quiero información de sus servicios para 2 personas");
+    const texto = r?.body?.text?.body ?? "";
+    ok(`${m.nombre}: la respuesta sale por ${m.pn}`, r?.phoneNumberId === m.pn, JSON.stringify(r && { pn: r.phoneNumberId, texto }));
+    ok(`${m.nombre}: contesta su agente (${m.agente})`, texto.startsWith(m.saludo), JSON.stringify(texto));
+    const convs = (await api("/api/conversations")).json?.conversations ?? [];
+    const conv = convs.find((c) => (c.contact.phone ?? "").endsWith(tail(from)));
+    if (conv) convIds.push(conv.id);
+  }
+  ok("tres conversaciones distintas, una por marca", new Set(convIds).size === 3, JSON.stringify(convIds));
+
+  console.log("\n== 023: la misma persona escribe a dos números (criterio 2) ==");
+  const MISMA = tel("9");
+  const r1 = await say(MARCAS[0].pn, MISMA, "Hola, ¿tienen disponibilidad este mes?");
+  const r2 = await say(MARCAS[1].pn, MISMA, "Hola, ¿tienen disponibilidad este mes?");
+  ok(
+    "cada número le contesta con su agente y por su número",
+    r1?.phoneNumberId === MARCAS[0].pn && (r1?.body?.text?.body ?? "").startsWith(MARCAS[0].saludo) &&
+      r2?.phoneNumberId === MARCAS[1].pn && (r2?.body?.text?.body ?? "").startsWith(MARCAS[1].saludo),
+    JSON.stringify([r1 && [r1.phoneNumberId, r1.body?.text?.body], r2 && [r2.phoneNumberId, r2.body?.text?.body]])
+  );
+  const convs = ((await api("/api/conversations")).json?.conversations ?? []).filter((c) => (c.contact.phone ?? "").endsWith(tail(MISMA)));
+  ok("un solo contacto", new Set(convs.map((c) => c.contact.id)).size === 1, JSON.stringify(convs.map((c) => c.contact.id)));
+  ok("dos conversaciones", convs.length === 2 && new Set(convs.map((c) => c.id)).size === 2, JSON.stringify(convs.map((c) => c.id)));
+  const board = (await api("/api/pipeline/board")).json?.leads ?? [];
+  const leads = board.filter((l) => l.contact.id === convs[0]?.contact.id);
+  ok("dos leads", leads.length === 2 && new Set(leads.map((l) => l.id)).size === 2, JSON.stringify(leads.map((l) => l.id)));
+  ok(
+    "cada lead abre la conversación de su marca",
+    leads.length === 2 &&
+      new Set(leads.map((l) => l.conversationId)).size === 2 &&
+      leads.every((l) => convs.some((c) => c.id === l.conversationId)),
+    JSON.stringify(leads.map((l) => l.conversationId))
+  );
+
+  console.log("\n== 023: un segundo mensaje no duplica nada ==");
+  const r3 = await say(MARCAS[1].pn, MISMA, "ok, gracias");
+  ok("la respuesta vuelve a salir por el número de la marca", r3 === null || r3.phoneNumberId === MARCAS[1].pn, JSON.stringify(r3 && r3.phoneNumberId));
+  const convs2 = ((await api("/api/conversations")).json?.conversations ?? []).filter((c) => (c.contact.phone ?? "").endsWith(tail(MISMA)));
+  const leads2 = ((await api("/api/pipeline/board")).json?.leads ?? []).filter((l) => l.contact.id === convs[0]?.contact.id);
+  ok("siguen siendo dos conversaciones y dos leads", convs2.length === 2 && leads2.length === 2, `convs=${convs2.length} leads=${leads2.length}`);
+
+  console.log("\n== 023: cada marca responde con su información (paso 6) ==");
+  const SOLO_DOS = `FICHA-SOLO-DOS-${RUN}`;
+  const COMUN = `FICHA-COMUN-${RUN}`;
+  // Paso 7: fichas con la API real, por marca o compartidas (`shared`).
+  const ficha = (brandId, marca) =>
+    api(`/api/kb?brandId=${brandId ?? "shared"}`, { method: "POST", body: JSON.stringify({ kind: "qa", question: `¿Qué es ${marca}?`, answer: `Dato ${marca}` }) });
+  ok("ficha solo de la marca 2", (await ficha(MARCAS[1].brandId, SOLO_DOS)).res.status === 201);
+  ok("ficha compartida", (await ficha(null, COMUN)).res.status === 201);
+  const APERTURAS = ["07:11", "08:22", "09:33"];
+  for (const [i, m] of MARCAS.entries()) {
+    const r = await api(`/api/brands/${m.brandId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ businessHours: { mon: [{ start: APERTURAS[i], end: "18:00" }] } }),
+    });
+    ok(`${m.nombre}: horario propio guardado`, r.res.ok, JSON.stringify(r.json));
+  }
+  const prompts = [];
+  for (const [i, m] of MARCAS.entries()) {
+    const marker = `consulta-${RUN}-${i}`;
+    await say(m.pn, tel(`4${i}`), `Hola, quiero saber más de sus servicios ${marker}`);
+    const r = await api(`/api/dev/ai-mock/v1/chat/completions?contains=${marker}`);
+    prompts.push(r.json?.system ?? "");
+    ok(`${m.nombre}: el mock recibió su turno`, prompts[i].length > 0);
+  }
+  ok("(a) la ficha de la marca 2 llega a su turno", prompts[1].includes(SOLO_DOS));
+  ok("(a) y no llega a las marcas 1 ni 3", prompts[0] !== "" && prompts[2] !== "" && !prompts[0].includes(SOLO_DOS) && !prompts[2].includes(SOLO_DOS));
+  ok("(b) la ficha compartida aparece en las tres", prompts.every((p) => p.includes(COMUN)));
+  ok(
+    "(d) cada prompt trae el horario de su marca y no el de otra",
+    // Solo la línea del horario: el prompt también trae la hora actual, que puede coincidir.
+    prompts.every((p, i) => {
+      const linea = p.split("\n").find((l) => l.startsWith("Horario de atención de")) ?? "";
+      return linea !== "" && APERTURAS.every((h, j) => linea.includes(h) === (i === j));
+    }),
+    JSON.stringify(prompts.map((p) => p.split("\n").find((l) => l.startsWith("Horario de atención"))))
+  );
+  ok("el prompt prohíbe mencionar otras marcas", prompts.every((p) => p.includes("Nunca menciones otras marcas")));
+
+  // (c) El saludo de fábrica (idioma que no es el principal) usa el nombre de la marca.
+  const nombres = ((await api("/api/settings/whatsapp")).json?.connections ?? []);
+  for (const [i, m] of MARCAS.entries()) {
+    const nombre = nombres.find((c) => c.brandId === m.brandId)?.brandName ?? "";
+    const r = await say(m.pn, tel(`5${i}`), "Hello, I would like some information about your tours please");
+    const texto = r?.body?.text?.body ?? "";
+    ok(`(c) ${m.nombre}: el saludo usa el nombre de su marca`, nombre !== "" && texto.includes(nombre), JSON.stringify({ nombre, texto }));
+  }
+
+  await marcasPermisos(MARCAS, convIds);
+}
+
+/**
+ * 023 paso 7 — Permisos por marca. Un miembro asignado solo a la marca 2 no
+ * ve (ni por id) lo de las marcas 1 y 3, y no edita ajustes; la dueña ve las
+ * tres.
+ */
+async function marcasPermisos(MARCAS, convIds) {
+  console.log("\n== 023: permisos por marca (paso 7) ==");
+  const RUN = Date.now().toString(36);
+  const ownerCookie = cookie;
+  const byBrand = (convs) => MARCAS.map((m) => convs.filter((c) => c.brand?.id === m.brandId).length);
+
+  const convsOwner = (await api("/api/conversations")).json?.conversations ?? [];
+  ok(
+    "la dueña ve conversaciones de las tres marcas",
+    byBrand(convsOwner).every((n) => n > 0) && convIds.every((id) => convsOwner.some((c) => c.id === id)),
+    JSON.stringify(byBrand(convsOwner))
+  );
+  ok(
+    "cada conversación trae su marca (id, nombre, color, logo)",
+    convsOwner.every((c) => typeof c.brand?.id === "string" && typeof c.brand?.name === "string" && "color" in c.brand && "logo" in c.brand),
+    JSON.stringify(convsOwner[0]?.brand)
+  );
+  const boardOwner = (await api("/api/pipeline/board")).json?.leads ?? [];
+  const leadUno = boardOwner.find((l) => l.brand?.id === MARCAS[0].brandId);
+  const leadDos = boardOwner.find((l) => l.brand?.id === MARCAS[1].brandId);
+  ok("la dueña ve leads de las tres marcas en el tablero", MARCAS.every((m) => boardOwner.some((l) => l.brand?.id === m.brandId)));
+  const convUno = convsOwner.find((c) => c.brand?.id === MARCAS[0].brandId);
+  const convDos = convsOwner.find((c) => c.brand?.id === MARCAS[1].brandId);
+  ok("la dueña abre por id una conversación de la marca 1", (await api(`/api/conversations/${convUno?.id}`)).res.status === 200);
+  ok("y un lead de la marca 1", (await api(`/api/pipeline/leads/${leadUno?.id}`)).res.status === 200);
+
+  const MIEMBRO = { name: "Vendedor Dos", email: `marca2-${RUN}@vocero.test`, password: "password-e2e-123" };
+  const alta = await api("/api/settings/team", {
+    method: "POST",
+    body: JSON.stringify({ ...MIEMBRO, role: "member", brandIds: [MARCAS[1].brandId] }),
+  });
+  ok("la dueña da de alta un miembro solo para la marca 2 (201)", alta.res.status === 201, `status=${alta.res.status} ${JSON.stringify(alta.json)}`);
+  const ajena = await api("/api/settings/team", {
+    method: "POST",
+    body: JSON.stringify({ ...MIEMBRO, email: `ajena-${RUN}@vocero.test`, brandIds: ["br_no_existe"] }),
+  });
+  ok("asignar una marca que no es de la empresa se rechaza (422)", ajena.res.status === 422, `status=${ajena.res.status}`);
+  const equipo = (await api("/api/settings/team")).json?.members ?? [];
+  const yo = equipo.find((m) => m.email === MIEMBRO.email);
+  ok("el equipo muestra su rol y su marca", yo?.role === "member" && JSON.stringify(yo?.brandIds) === JSON.stringify([MARCAS[1].brandId]), JSON.stringify(yo));
+
+  cookie = "";
+  const login = await api("/api/auth/sign-in/email", { method: "POST", body: JSON.stringify({ email: MIEMBRO.email, password: MIEMBRO.password }) });
+  ok("el miembro inicia sesión", login.res.ok && cookie !== "", `status=${login.res.status}`);
+  if (!login.res.ok) {
+    cookie = ownerCookie;
+    return;
+  }
+  try {
+    const convs = (await api("/api/conversations")).json?.conversations ?? [];
+    const [n1, n2, n3] = byBrand(convs);
+    ok("el miembro no ve ninguna conversación de las marcas 1 y 3", n1 === 0 && n3 === 0 && convs.every((c) => c.brand?.id === MARCAS[1].brandId), JSON.stringify(byBrand(convs)));
+    ok("y sí las de la marca 2", n2 > 0 && convs.some((c) => c.id === convDos?.id), `n2=${n2}`);
+    ok("GET directo a una conversación de la marca 1 → 404", (await api(`/api/conversations/${convUno?.id}`)).res.status === 404);
+    ok("sus mensajes tampoco (404)", (await api(`/api/conversations/${convUno?.id}/messages`)).res.status === 404);
+    ok("GET directo a un lead de la marca 1 → 404", (await api(`/api/pipeline/leads/${leadUno?.id}`)).res.status === 404);
+    ok("una conversación y un lead de su marca sí (200)", (await api(`/api/conversations/${convDos?.id}`)).res.status === 200 && (await api(`/api/pipeline/leads/${leadDos?.id}`)).res.status === 200);
+    const board = (await api("/api/pipeline/board")).json?.leads ?? [];
+    ok("el tablero solo trae leads de la marca 2", board.length > 0 && board.every((l) => l.brand?.id === MARCAS[1].brandId), JSON.stringify(board.map((l) => l.brand?.name)));
+    const put = await api(`/api/agent/profile?brandId=${MARCAS[0].brandId}`, { method: "PUT", body: JSON.stringify({ name: "Intruso" }) });
+    ok("PUT /api/agent/profile?brandId=<marca 1> → 403", put.res.status === 403, `status=${put.res.status}`);
+    const marcas = (await api("/api/brands")).json?.brands ?? [];
+    ok("GET /api/brands solo lista su marca", marcas.length === 1 && marcas[0]?.id === MARCAS[1].brandId, JSON.stringify(marcas.map((b) => b.name)));
+    ok("no puede crear marcas (403)", (await api("/api/brands", { method: "POST", body: JSON.stringify({ name: "Pirata" }) })).res.status === 403);
+    ok("una marca ajena por id es un 404", (await api(`/api/brands/${MARCAS[0].brandId}`)).res.status === 404);
+  } finally {
+    cookie = ownerCookie;
+  }
+  const perfilUno = (await api(`/api/agent/profile?brandId=${MARCAS[0].brandId}`)).json?.profile?.name;
+  ok("el perfil de la marca 1 sigue intacto", perfilUno === MARCAS[0].agente, JSON.stringify(perfilUno));
+}
+
+/* ============================================================
+ * 023 paso 9 — Anuncios y conversiones por marca
+ *
+ * Reusa la empresa del bloque de marcas (un número por marca). Dos marcas con
+ * dataset distinto, la tercera sin dataset; la misma persona entra por
+ * anuncio a las tres.
+ * ============================================================ */
+
+async function atribucionMarcasChecks() {
+  if (!/^(on|1|true|si|sí|yes)$/i.test((process.env.ATRIBUCION ?? "").trim())) return;
+  console.log("\n== 023: un dataset de Meta por marca (paso 9) ==");
+  const mainCookie = cookie;
+  cookie = "";
+  const login = await api("/api/auth/sign-in/email", {
+    method: "POST",
+    body: JSON.stringify({ email: "marcas-e2e@vocero.test", password: "password-e2e-123" }),
+  });
+  ok("la dueña de las marcas inicia sesión", login.res.ok && cookie !== "", `status=${login.res.status}`);
+  if (!login.res.ok) {
+    cookie = mainCookie;
+    return;
+  }
+  try {
+    const conns = (await api("/api/settings/whatsapp")).json?.connections ?? [];
+    const marcas = [1, 2, 3].map((i) => {
+      const pn = `PN-E2E-MARCA-${i}`;
+      return { pn, brandId: conns.find((c) => c.connection?.phoneNumberId === pn)?.brandId, ds: `ds-marca-${i}` };
+    });
+    const [uno, dos, tres] = marcas;
+    ok("las tres marcas tienen su número", marcas.every((m) => m.brandId), JSON.stringify(marcas));
+    const stages = (await api("/api/pipeline/board")).json?.stages ?? [];
+    const calificado = stages.filter((s) => s.kind === "open").at(-1);
+    const ganada = stages.find((s) => s.kind === "won");
+
+    const sinMarca = await api("/api/settings/capi", { method: "PUT", body: JSON.stringify({ datasetId: "ds-nadie" }) });
+    ok("con varias marcas, guardar el dataset sin brandId → 422", sinMarca.res.status === 422 && sinMarca.json?.error?.code === "brand_required", `status=${sinMarca.res.status}`);
+    for (const m of [uno, dos]) {
+      const r = await api(`/api/settings/capi?brandId=${m.brandId}`, {
+        method: "PUT",
+        body: JSON.stringify({ datasetId: m.ds, qualifiedStageId: calificado?.id }),
+      });
+      ok(`se guarda ${m.ds} en su marca`, r.res.ok, `status=${r.res.status} ${JSON.stringify(r.json)}`);
+    }
+    const leidos = [];
+    for (const m of marcas) leidos.push((await api(`/api/settings/capi?brandId=${m.brandId}`)).json?.capi?.datasetId ?? null);
+    ok("cada marca lee solo su dataset", JSON.stringify(leidos) === JSON.stringify([uno.ds, dos.ds, null]), JSON.stringify(leidos));
+
+    await api("/api/dev/wa-mock/capi-events", { method: "DELETE" });
+    const RUN = String(Date.now()).slice(-6);
+    const from = `5215577${RUN}9`;
+    for (const [i, m] of marcas.entries()) {
+      await api("/api/dev/wa-mock/inbound", {
+        method: "POST",
+        body: JSON.stringify({
+          phoneNumberId: m.pn,
+          from,
+          name: `Anuncio Marcas ${RUN}`,
+          text: "vengo del anuncio",
+          ctwaClid: `clid-marca-${i + 1}-${RUN}`,
+          waMessageId: `wamid.e2e.023.p9.${RUN}.${i}`,
+        }),
+      });
+      await sleep(1400);
+    }
+    const leads = ((await api("/api/pipeline/board")).json?.leads ?? []).filter((l) => l.contact.name === `Anuncio Marcas ${RUN}`);
+    ok("un lead por marca", leads.length === 3, `${leads.length}`);
+    for (const m of marcas) {
+      const lead = leads.find((l) => l.brand?.id === m.brandId);
+      await api(`/api/pipeline/leads/${lead?.id}`, { method: "PATCH", body: JSON.stringify({ stageId: ganada?.id }) });
+    }
+    await sleep(1200);
+
+    const capi = (await api("/api/dev/wa-mock/capi-events")).json?.capiEvents ?? [];
+    const llegaron = capi.filter((e) => e.eventName === "Purchase" && String(e.ctwaClid).endsWith(RUN)).map((e) => `${e.datasetId}:${e.ctwaClid}`).sort();
+    ok(
+      "cada conversión llega al dataset de su marca (y la marca sin dataset no manda nada)",
+      JSON.stringify(llegaron) === JSON.stringify([`${uno.ds}:clid-marca-1-${RUN}`, `${dos.ds}:clid-marca-2-${RUN}`]),
+      JSON.stringify(llegaron)
+    );
+
+    const del = await api(`/api/settings/capi?brandId=${uno.brandId}`, { method: "DELETE" });
+    const queda = (await api(`/api/settings/capi?brandId=${dos.brandId}`)).json?.capi?.datasetId;
+    ok("desconectar una marca no toca la otra", del.res.ok && queda === dos.ds, `status=${del.res.status} queda=${queda}`);
+    await api(`/api/settings/capi?brandId=${dos.brandId}`, { method: "DELETE" });
+    ok("la tercera sigue sin dataset", (await api(`/api/settings/capi?brandId=${tres.brandId}`)).json?.capi === null);
+  } finally {
+    cookie = mainCookie;
+  }
+}
+/* ===== fin 023 paso 9 ===== */
+
+/* ============================================================
+ * 023 paso 11 — Cerebro externo y conocimiento por marca
+ * ============================================================ */
+
+async function botMarcasChecks() {
+  await conocimientoPorMarca();
+  await botPorMarca();
+}
+
+/** Un documento (y una variante) de la marca 2 no llega a la marca 1. */
+async function conocimientoPorMarca() {
+  console.log("\n== 023: un documento es de su marca (paso 11) ==");
+  const mainCookie = cookie;
+  cookie = "";
+  const login = await api("/api/auth/sign-in/email", {
+    method: "POST",
+    body: JSON.stringify({ email: "marcas-e2e@vocero.test", password: "password-e2e-123" }),
+  });
+  ok("la dueña de las marcas vuelve a entrar", login.res.ok && cookie !== "", `status=${login.res.status}`);
+  if (!login.res.ok) {
+    cookie = mainCookie;
+    return;
+  }
+  try {
+    const conns = (await api("/api/settings/whatsapp")).json?.connections ?? [];
+    const [uno, dos] = [1, 2].map((i) => {
+      const pn = `PN-E2E-MARCA-${i}`;
+      return { pn, brandId: conns.find((c) => c.connection?.phoneNumberId === pn)?.brandId };
+    });
+    const RUN = Date.now().toString(36);
+    const SECRETO = `CODIGO-ZAFIRO-${RUN}`;
+    const texto = `## Garantía del telescopio zafiro\nEl telescopio zafiro tiene garantía de 31 meses. Clave interna ${SECRETO}.`;
+    const doc = await api("/api/knowledge/sources", {
+      method: "POST",
+      body: JSON.stringify({ kind: "text", title: "Telescopio zafiro", text: texto, brandId: dos.brandId }),
+    });
+    ok("el documento queda indexado en la marca 2", doc.res.status === 201 && doc.json?.source?.status === "ready", JSON.stringify(doc.json));
+    const enUno = (await api(`/api/knowledge/sources?brandId=${uno.brandId}`)).json?.sources ?? [];
+    ok("la marca 1 no lo lista", !enUno.some((s) => s.id === doc.json?.source?.id));
+
+    const prompts = [];
+    for (const [i, m] of [uno, dos].entries()) {
+      const marker = `zafiro-${RUN}-${i}`;
+      await api("/api/dev/wa-mock/inbound", {
+        method: "POST",
+        body: JSON.stringify({
+          phoneNumberId: m.pn,
+          from: `52155660${String(Date.now()).slice(-5)}${i}`,
+          name: "Lead Zafiro",
+          text: `Hola, quiero saber la garantía del telescopio zafiro ${marker}`,
+          waMessageId: `wamid.e2e.023.p11.${RUN}.${i}`,
+        }),
+      });
+      let system = "";
+      for (let t = 0; t < 40 && !system; t++) {
+        await sleep(500);
+        system = (await api(`/api/dev/ai-mock/v1/chat/completions?contains=${marker}`)).json?.system ?? "";
+      }
+      prompts.push(system);
+    }
+    ok("el turno de la marca 2 usa su documento", prompts[1].includes(SECRETO));
+    ok("y el turno de la marca 1 no lo ve", prompts[0] !== "" && !prompts[0].includes(SECRETO));
+
+    // El mismo texto en la marca 1 no se descarta como repetido de la 2.
+    const copia = await api("/api/knowledge/sources", {
+      method: "POST",
+      body: JSON.stringify({ kind: "text", title: "Telescopio zafiro", text: texto, brandId: uno.brandId }),
+    });
+    ok("el mismo texto en otra marca también se indexa", copia.json?.source?.chunkCount >= 1, JSON.stringify(copia.json));
+    for (const id of [doc.json?.source?.id, copia.json?.source?.id]) {
+      if (id) await api(`/api/knowledge/sources/${id}`, { method: "DELETE" });
+    }
+
+    const frase = `Frase solo de la marca dos ${RUN}`;
+    const alta2 = await api("/api/reply-variants", { method: "POST", body: JSON.stringify({ key: "ack", text: frase, brandId: dos.brandId }) });
+    const ve = async (brandId) =>
+      ((await api(`/api/reply-variants?brandId=${brandId}`)).json?.keys ?? []).flatMap((k) => k.variants).filter((v) => v.text === frase);
+    const [v1, v2] = [await ve(uno.brandId), await ve(dos.brandId)];
+    ok("una variante nueva es de su marca", alta2.res.status === 201 && v1.length === 0 && v2.length === 1 && v2[0].brandId === dos.brandId, JSON.stringify({ v1, v2 }));
+    for (const v of v2) await api(`/api/reply-variants/${v.id}`, { method: "DELETE" });
+  } finally {
+    cookie = mainCookie;
+  }
+}
+
+/** La API del bot atiende a la empresa de la instancia: aquí gana una 2ª marca. */
+async function botPorMarca() {
+  console.log("\n== 023: la API del bot dice y elige la marca (paso 11) ==");
+  const RUN = Date.now().toString(36);
+  const conns = (await api("/api/settings/whatsapp")).json?.connections ?? [];
+  const uno = conns.find((c) => c.isDefault);
+  const creada = await api("/api/brands", { method: "POST", body: JSON.stringify({ name: `Bot Dos ${RUN}` }) });
+  const dos = creada.json?.brand;
+  ok("la empresa de la instancia gana una segunda marca", creada.res.status === 201 && Boolean(dos?.slug), JSON.stringify(creada.json));
+  if (!uno?.connection || !dos) {
+    ok("hay número en la marca por defecto", Boolean(uno?.connection), JSON.stringify(conns));
+    return;
+  }
+  const PN2 = `PN-E2E-BOT-${RUN}`;
+  try {
+    await api(`/api/agent/profile?brandId=${dos.id}`, { method: "PUT", body: JSON.stringify({ name: `Agente Bot ${RUN}`, enabled: false }) });
+    const conn = await api("/api/settings/whatsapp", {
+      method: "PUT",
+      body: JSON.stringify({ wabaId: "WABA-E2E-BOT", phoneNumberId: PN2, token: "tok-bot-marcas-e2e", brandId: dos.id }),
+    });
+    ok("la segunda marca conecta su número", conn.res.ok, JSON.stringify(conn.json));
+    const from = `52155550${String(Date.now()).slice(-6)}`;
+    for (const [i, pn] of [uno.connection.phoneNumberId, PN2].entries()) {
+      await api("/api/dev/wa-mock/inbound", {
+        method: "POST",
+        body: JSON.stringify({ phoneNumberId: pn, from, name: "Lead Bot Marcas", text: "ok", waMessageId: `wamid.e2e.023.p11b.${RUN}.${i}` }),
+      });
+      await sleep(1400);
+    }
+    const convs = ((await api("/api/conversations")).json?.conversations ?? []).filter((c) => (c.contact.phone ?? "").endsWith(from.slice(-10)));
+    const conv2 = convs.find((c) => c.brand?.id === dos.id);
+    ok("el contacto tiene dos conversaciones", convs.length === 2 && Boolean(conv2), JSON.stringify(convs.map((c) => c.brand?.name)));
+    const identity = (await bot(`/api/bot/context?conversationId=${conv2?.id}`)).json?.contact?.identity;
+
+    const sin = await bot(`/api/bot/context?identity=${encodeURIComponent(identity)}`);
+    ok(
+      "context sin brandSlug → 409 con la lista",
+      sin.res.status === 409 && sin.json?.error?.code === "brand_required" && sin.json?.conversations?.length === 2,
+      `status=${sin.res.status} ${JSON.stringify(sin.json)}`
+    );
+    const con = await bot(`/api/bot/context?identity=${encodeURIComponent(identity)}&brandSlug=${dos.slug}`);
+    ok("context con brandSlug → la conversación de esa marca", con.res.ok && con.json?.conversation?.id === conv2?.id && con.json?.brand?.slug === dos.slug, JSON.stringify(con.json));
+    ok("brandSlug desconocido → 404", (await bot(`/api/bot/context?identity=${encodeURIComponent(identity)}&brandSlug=no-existe`)).res.status === 404);
+
+    const FICHA = `FICHA-BOT-DOS-${RUN}`;
+    await api(`/api/kb?brandId=${dos.id}`, { method: "POST", body: JSON.stringify({ kind: "block", content: FICHA }) });
+    const p2 = await bot(`/api/bot/profile?brandSlug=${dos.slug}`);
+    const p1 = await bot("/api/bot/profile");
+    ok("profile con brandSlug → perfil y fichas de la marca", p2.json?.profile?.name === `Agente Bot ${RUN}` && p2.json?.kb?.includes(FICHA), JSON.stringify(p2.json));
+    ok("profile sin él → la marca por defecto, sin lo de la otra", p1.res.ok && p1.json?.profile?.name !== `Agente Bot ${RUN}` && !p1.json?.kb?.includes(FICHA));
+
+    const doc = await api("/api/knowledge/sources", {
+      method: "POST",
+      body: JSON.stringify({ kind: "text", title: "Brújula", text: `La brújula ámbar ${RUN} se entrega calibrada.`, brandId: dos.id }),
+    });
+    const buscar = async (brandSlug) =>
+      (await bot("/api/bot/knowledge/search", { method: "POST", body: JSON.stringify({ query: `brújula ámbar ${RUN}`, brandSlug }) })).json?.passages ?? [];
+    const [h2, h1] = [await buscar(dos.slug), await buscar(undefined)];
+    ok("knowledge/search busca solo en la marca pedida", h2.some((p) => p.text.includes(RUN)) && !h1.some((p) => p.text.includes(RUN)), JSON.stringify({ h2: h2.length, h1: h1.length }));
+    if (doc.json?.source?.id) await api(`/api/knowledge/sources/${doc.json.source.id}`, { method: "DELETE" });
+
+    const av = await bot(`/api/bot/availability?conversationId=${conv2?.id}&brandSlug=principal`);
+    // Con la agenda apagada la ruta no existe (404).
+    ok("availability con la marca de otra conversación se rechaza", av.res.status === 409 || av.res.status === 404, `status=${av.res.status}`);
+  } finally {
+    // La instancia vuelve a una sola marca.
+    await api(`/api/settings/whatsapp?brandId=${dos.id}`, { method: "DELETE" });
+    await api(`/api/brands/${dos.id}`, { method: "DELETE" });
+  }
+}
+/* ===== fin 023 paso 11 ===== */
+
+
+/* ============================================================
+ * 023 paso 10a — Operaciones y posventa
+ *
+ * En la empresa de las marcas (marca 1): un trato vendido con fecha de hoy
+ * pasa solo a «En curso»; con fecha de mañana no se mueve y recibe sus
+ * avisos; dos barridos no duplican nada; uno devuelto a mano no vuelve; el
+ * agente cambia de modo y el rol operaciones ve la cola sin montos.
+ * ============================================================ */
+
+async function operacionesChecks() {
+  console.log("\n== 023: operaciones y posventa (paso 10a) ==");
+  const mainCookie = cookie;
+  cookie = "";
+  const login = await api("/api/auth/sign-in/email", {
+    method: "POST",
+    body: JSON.stringify({ email: "marcas-e2e@vocero.test", password: "password-e2e-123" }),
+  });
+  ok("la dueña de las marcas entra para operaciones", login.res.ok && cookie !== "", `status=${login.res.status}`);
+  if (!login.res.ok) {
+    cookie = mainCookie;
+    return;
+  }
+  const RUN = Date.now().toString(36);
+  let catalogItemId = null;
+  try {
+    const conns = (await api("/api/settings/whatsapp")).json?.connections ?? [];
+    const uno = conns.find((c) => c.connection?.phoneNumberId === "PN-E2E-MARCA-1");
+    ok("la marca 1 tiene su número", Boolean(uno?.brandId), JSON.stringify(conns.map((c) => c.brandName)));
+    if (!uno) return;
+
+    const board0 = (await api("/api/pipeline/board")).json ?? {};
+    const etapa = (kind) => (board0.stages ?? []).find((s) => s.kind === kind);
+    const [ganada, enCurso, finalizado] = [etapa("won"), etapa("operation"), etapa("closed")];
+    ok(
+      "el embudo trae «En curso» y «Finalizado» después de la etapa ganada",
+      enCurso?.name === "En curso" && finalizado?.name === "Finalizado" &&
+        ganada && enCurso.position > ganada.position && finalizado.position > enCurso.position,
+      JSON.stringify((board0.stages ?? []).map((s) => `${s.name}:${s.kind}`))
+    );
+
+    // Hoy y mañana en la zona de la marca (America/Lima por defecto).
+    const dia = (offset) => {
+      const d = new Date(Date.now() + offset * 86_400_000);
+      return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+    };
+    const HOY = dia(0);
+    const MANANA = dia(1);
+
+    const sufijo = String(Date.now()).slice(-5);
+    const personas = { A: `5215533${sufijo}1`, B: `5215533${sufijo}2`, C: `5215533${sufijo}3` };
+    let k = 0;
+    const inbound = (from, text, name) =>
+      api("/api/dev/wa-mock/inbound", {
+        method: "POST",
+        body: JSON.stringify({ phoneNumberId: uno.connection.phoneNumberId, from, name, text, waMessageId: `wamid.e2e.023.p10.${RUN}.${k++}` }),
+      });
+    for (const [key, from] of Object.entries(personas)) await inbound(from, "Hola, ya reservé el tour", `Ops ${key} ${RUN}`);
+    let leads = {};
+    for (let t = 0; t < 30; t++) {
+      await sleep(500);
+      const board = (await api("/api/pipeline/board")).json?.leads ?? [];
+      leads = Object.fromEntries(Object.keys(personas).map((key) => [key, board.find((l) => l.contact.name === `Ops ${key} ${RUN}`)]));
+      if (Object.values(leads).every(Boolean)) break;
+    }
+    ok("tres leads nuevos en la marca 1", Object.values(leads).every((l) => l?.brand?.id === uno.brandId), JSON.stringify(Object.keys(leads)));
+    const { A, B, C } = leads;
+    if (!A || !B || !C) return;
+
+    // Vendidos con su fecha: A y C empiezan hoy, B mañana.
+    const vender = (lead, start) =>
+      api(`/api/pipeline/leads/${lead.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ stageId: ganada.id, serviceStartDate: start, serviceEndDate: dia(5), serviceDetails: { pasajeros: 2, recojo: "Hotel Plaza" }, amountCents: 45000 }),
+      });
+    const ventas = await Promise.all([vender(A, HOY), vender(B, MANANA), vender(C, HOY)]);
+    ok("los tres pasan a la etapa ganada con fechas de servicio", ventas.every((v) => v.res.ok), JSON.stringify(ventas.map((v) => v.res.status)));
+    const fechaMal = await api(`/api/pipeline/leads/${A.id}`, { method: "PATCH", body: JSON.stringify({ serviceEndDate: dia(-3) }) });
+    ok("un fin antes del inicio se rechaza (422)", fechaMal.res.status === 422, `status=${fechaMal.res.status}`);
+
+    const textosA = async (from) => {
+      const outbox = (await (await fetch(`${BASE}/api/dev/wa-mock/outbox`)).json()).outbox ?? [];
+      return outbox.filter((e) => String(e.to).endsWith(from.slice(-10)) && e.type === "text").map((e) => e.body?.text?.body ?? "");
+    };
+    const recordatorios = async (from) => (await textosA(from)).filter((t) => /servicio/i.test(t) && /mañana/i.test(t));
+
+    const barrer = () => api("/api/dev/service-sweep", { method: "POST", body: JSON.stringify({ today: HOY }) });
+    const s1 = await barrer();
+    ok("el barrido corre (ruta de desarrollo)", s1.res.ok, `status=${s1.res.status} ${JSON.stringify(s1.json)}`);
+    const leadDe = async (l) => (await api(`/api/pipeline/leads/${l.id}`)).json?.lead;
+    const [a1, b1] = [await leadDe(A), await leadDe(B)];
+    ok("el lead con fecha de hoy está «En curso»", a1?.stage?.kind === "operation", JSON.stringify(a1?.stage));
+    const historia = async (contactId) => {
+      const r = await api(`/api/contacts/${contactId}/export`);
+      return r.json?.stageHistory ?? r.json?.data?.stageHistory ?? [];
+    };
+    const eventosA = (await historia(A.contact.id)).filter((e) => e.leadId === A.id && e.toStageKind === "operation");
+    ok("y hay un evento de etapa con source = sistema", eventosA.length === 1 && eventosA[0].source === "sistema", JSON.stringify(eventosA));
+    ok("el lead con fecha de mañana no se mueve", b1?.stage?.kind === "won", JSON.stringify(b1?.stage));
+    const avisosB = (b1?.service?.remindersSent ?? []).map((r) => r.kind).sort();
+    ok("y quedan registrados su aviso interno y su recordatorio", JSON.stringify(avisosB) === JSON.stringify(["cliente_1d", "interno_1d"]), JSON.stringify(b1?.service));
+    await sleep(800);
+    const recB1 = await recordatorios(personas.B);
+    ok("al cliente le llega el recordatorio por su conversación (ventana abierta)", recB1.length === 1, JSON.stringify(await textosA(personas.B)));
+
+    const s2 = await barrer();
+    ok("un segundo barrido no mueve ni avisa nada", s2.res.ok && s2.json?.moved?.length === 0 && s2.json?.reminders?.length === 0, JSON.stringify(s2.json));
+    await sleep(800);
+    const eventosA2 = (await historia(A.contact.id)).filter((e) => e.leadId === A.id && e.toStageKind === "operation");
+    ok("ni duplica eventos", eventosA2.length === 1, `${eventosA2.length}`);
+    ok("ni mensajes", (await recordatorios(personas.B)).length === 1, JSON.stringify(await recordatorios(personas.B)));
+
+    // C: en curso tras el barrido; una persona lo devuelve a la etapa ganada.
+    const c1 = await leadDe(C);
+    const vuelta = await api(`/api/pipeline/leads/${C.id}`, { method: "PATCH", body: JSON.stringify({ stageId: ganada.id }) });
+    await barrer();
+    const c2 = await leadDe(C);
+    ok(
+      "un lead devuelto a mano a la etapa ganada no vuelve a «En curso»",
+      c1?.stage?.kind === "operation" && vuelta.res.ok && c2?.stage?.kind === "won" && c2?.service?.stageLocked === true,
+      JSON.stringify({ antes: c1?.stage?.kind, despues: c2?.stage?.kind, service: c2?.service })
+    );
+    const nuevaFecha = await api(`/api/pipeline/leads/${C.id}`, { method: "PATCH", body: JSON.stringify({ serviceStartDate: dia(3) }) });
+    const c3 = await leadDe(C);
+    ok("cambiar la fecha de inicio quita el candado y los avisos", nuevaFecha.res.ok && c3?.service?.stageLocked === false && (c3?.service?.remindersSent ?? []).length === 0, JSON.stringify(c3?.service));
+
+    console.log("\n== 023: el agente en modo operaciones (paso 10a) ==");
+    const FV = `FICHA-VENTAS-${RUN}`;
+    const FO = `FICHA-OPS-${RUN}`;
+    const fichaV = await api(`/api/kb?brandId=${uno.brandId}`, { method: "POST", body: JSON.stringify({ kind: "block", content: FV, audience: "ventas" }) });
+    const fichaO = await api(`/api/kb?brandId=${uno.brandId}`, { method: "POST", body: JSON.stringify({ kind: "block", content: FO, audience: "operaciones" }) });
+    ok("fichas de ventas y de operaciones guardadas", fichaV.res.status === 201 && fichaO.json?.entry?.audience === "operaciones", JSON.stringify(fichaO.json));
+    const CAT = `Tarifario Ops ${RUN}`;
+    const pdf = readFileSync(new URL("../tests/fixtures/precios-e2e.pdf", import.meta.url));
+    const form = new FormData();
+    form.set("file", new Blob([pdf], { type: "application/pdf" }), "tarifario.pdf");
+    form.set("title", CAT);
+    form.set("description", "cuando pidan precios");
+    const up = await fetch(`${BASE}/api/catalog?brandId=${uno.brandId}`, { method: "POST", headers: { cookie }, body: form });
+    catalogItemId = (await up.json().catch(() => null))?.item?.id ?? null;
+    ok("un archivo de ventas en el catálogo de la marca 1", up.status === 201 && Boolean(catalogItemId), `status=${up.status}`);
+
+    const promptPara = async (from, name) => {
+      const marker = `ops-${RUN}-${k}`;
+      await inbound(from, `¿A qué hora pasan a recogerme? ${marker}`, name);
+      let system = "";
+      for (let t = 0; t < 40 && !system; t++) {
+        await sleep(500);
+        system = (await api(`/api/dev/ai-mock/v1/chat/completions?contains=${marker}`)).json?.system ?? "";
+      }
+      return system;
+    };
+    const pOps = await promptPara(personas.A, `Ops A ${RUN}`);
+    ok("en «En curso» el agente recibe la instrucción de derivar", pOps.includes("MODO OPERACIONES") && pOps.includes("deriva a una persona"), pOps.slice(0, 300));
+    ok("y no recibe el catálogo de ventas ni las fichas de ventas", pOps !== "" && !pOps.includes(CAT) && !pOps.includes("CATÁLOGO") && !pOps.includes(FV));
+    ok("sí recibe el conocimiento operativo", pOps.includes(FO));
+    const pVentas = await promptPara(personas.B, `Ops B ${RUN}`);
+    ok("un lead que aún no empieza sigue en modo ventas (catálogo y fichas de ventas)", pVentas.includes(CAT) && pVentas.includes(FV) && !pVentas.includes(FO) && !pVentas.includes("MODO OPERACIONES"));
+
+    console.log("\n== 023: rol operaciones (paso 10a) ==");
+    const dueña = await api("/api/operations");
+    ok("la dueña ve la cola: A en curso, con montos", dueña.res.ok && dueña.json?.inProgress?.some((l) => l.id === A.id && l.amountCents === 45000), JSON.stringify(dueña.json?.inProgress?.map((l) => l.id)));
+    ok("y C entre los próximos 7 días", dueña.json?.upcoming?.some((l) => l.id === C.id && l.daysLeft === 3), JSON.stringify(dueña.json?.upcoming?.map((l) => [l.id, l.daysLeft])));
+    const OPS = { name: "Operaciones Uno", email: `ops-${RUN}@vocero.test`, password: "password-e2e-123" };
+    const alta = await api("/api/settings/team", { method: "POST", body: JSON.stringify({ ...OPS, role: "operaciones", brandIds: [uno.brandId] }) });
+    ok("la dueña da de alta a alguien de operaciones para la marca 1", alta.res.status === 201, `status=${alta.res.status} ${JSON.stringify(alta.json)}`);
+    const ownerCookie = cookie;
+    cookie = "";
+    const entra = await api("/api/auth/sign-in/email", { method: "POST", body: JSON.stringify({ email: OPS.email, password: OPS.password }) });
+    ok("operaciones inicia sesión", entra.res.ok && cookie !== "", `status=${entra.res.status}`);
+    try {
+      const cola = await api("/api/operations");
+      const fila = cola.json?.inProgress?.find((l) => l.id === A.id);
+      ok("GET /api/operations le devuelve el lead en curso con su marca y servicio", cola.res.ok && fila?.brand?.id === uno.brandId && fila?.service?.details?.recojo === "Hotel Plaza", JSON.stringify(fila));
+      ok("sin el campo de monto", Boolean(fila) && !("amountCents" in fila) && [...(cola.json?.inProgress ?? []), ...(cola.json?.upcoming ?? [])].every((l) => !("amountCents" in l)));
+      ok("no ve el embudo (403)", (await api("/api/pipeline/board")).res.status === 403);
+      const editar = await api(`/api/pipeline/leads/${A.id}`, { method: "PATCH", body: JSON.stringify({ serviceDetails: { pasajeros: 3, recojo: "Hotel Sol" } }) });
+      ok("edita los datos del servicio", editar.res.ok, `status=${editar.res.status}`);
+      const monto = await api(`/api/pipeline/leads/${A.id}`, { method: "PATCH", body: JSON.stringify({ amountCents: 1 }) });
+      ok("pero no el monto ni la etapa (403)", monto.res.status === 403, `status=${monto.res.status}`);
+    } finally {
+      cookie = ownerCookie;
+    }
+  } finally {
+    if (catalogItemId) await api(`/api/catalog/${catalogItemId}`, { method: "DELETE" });
+    cookie = mainCookie;
+  }
+}
+/* ===== fin 023 paso 10a ===== */
+
+
+/* ============================================================
+ * 023 paso 10c — Cliente de la casa
+ *
+ * En la empresa de las marcas: un contacto en servicio con la marca 1 escribe
+ * a la marca 2. Nace su lead en la 2 con origen `cliente_de_la_casa`; el
+ * agente de la 2 recibe el bloque «Cliente conocido» (sin nada de la 1);
+ * `interno` no nombra a la 1 y `abierto` sí; operaciones lo ve «cotizando»; y
+ * un vendedor limitado a la 2 ve los tratos de la 1 sin montos.
+ * ============================================================ */
+
+async function casaChecks() {
+  console.log("\n== 023: cliente de la casa (paso 10c) ==");
+  const mainCookie = cookie;
+  cookie = "";
+  // El login tiene límite por IP (10 / 10 min) y el arnés ya gastó parte del
+  // cupo: cada persona de este bloque entra desde su propia IP simulada.
+  const login = await api("/api/auth/sign-in/email", {
+    method: "POST",
+    headers: { "x-forwarded-for": "10.23.10.1" },
+    body: JSON.stringify({ email: "marcas-e2e@vocero.test", password: "password-e2e-123" }),
+  });
+  ok("la dueña de las marcas entra para cliente de la casa", login.res.ok && cookie !== "", `status=${login.res.status}`);
+  if (!login.res.ok) {
+    cookie = mainCookie;
+    return;
+  }
+  const RUN = Date.now().toString(36);
+  let catalogItemId = null;
+  const kbIds = [];
+  try {
+    const conns = (await api("/api/settings/whatsapp")).json?.connections ?? [];
+    const uno = conns.find((c) => c.connection?.phoneNumberId === "PN-E2E-MARCA-1");
+    const dos = conns.find((c) => c.connection?.phoneNumberId === "PN-E2E-MARCA-2");
+    ok("las marcas 1 y 2 tienen su número", Boolean(uno?.brandId && dos?.brandId), JSON.stringify(conns.map((c) => c.brandName)));
+    if (!uno || !dos) return;
+    const brands = (await api("/api/brands")).json?.brands ?? [];
+    const nombre = (id) => brands.find((b) => b.id === id)?.name ?? "";
+    const [NOMBRE1, NOMBRE2] = [nombre(uno.brandId), nombre(dos.brandId)];
+
+    // Lo que es SOLO de la marca 1: no debe llegar nunca al agente de la 2.
+    const F1 = `FICHA-CASA-UNO-${RUN}`;
+    for (const audience of ["ventas", "ambos"]) {
+      const r = await api(`/api/kb?brandId=${uno.brandId}`, { method: "POST", body: JSON.stringify({ kind: "block", content: `${F1}-${audience}`, audience }) });
+      if (r.json?.entry?.id) kbIds.push(r.json.entry.id);
+    }
+    const CAT1 = `Tarifario Casa Uno ${RUN}`;
+    const pdf = readFileSync(new URL("../tests/fixtures/precios-e2e.pdf", import.meta.url));
+    const form = new FormData();
+    form.set("file", new Blob([pdf], { type: "application/pdf" }), "tarifario-casa.pdf");
+    form.set("title", CAT1);
+    form.set("description", "cuando pidan precios");
+    const up = await fetch(`${BASE}/api/catalog?brandId=${uno.brandId}`, { method: "POST", headers: { cookie }, body: form });
+    catalogItemId = (await up.json().catch(() => null))?.item?.id ?? null;
+    ok("la marca 1 tiene sus fichas y un archivo de catálogo propios", kbIds.length === 2 && Boolean(catalogItemId), `kb=${kbIds.length} status=${up.status}`);
+
+    const modo = (houseRecognition) => api("/api/brands", { method: "PATCH", body: JSON.stringify({ houseRecognition }) });
+    const m0 = await modo("interno");
+    ok("el ajuste «cliente de la casa» se guarda (interno)", m0.res.ok && (await api("/api/brands")).json?.houseRecognition === "interno", `status=${m0.res.status}`);
+    ok("un valor inválido se rechaza (422)", (await modo("pregonero")).res.status === 422);
+
+    const dia = (offset) => {
+      const d = new Date(Date.now() + offset * 86_400_000);
+      return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Lima", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+    };
+    const HASTA = dia(4);
+    const from = `5215544${String(Date.now()).slice(-6)}`;
+    const NOMBRE = `Casa Viajera ${RUN}`;
+    let k = 0;
+    const inbound = (conn, text) =>
+      api("/api/dev/wa-mock/inbound", {
+        method: "POST",
+        body: JSON.stringify({ phoneNumberId: conn.connection.phoneNumberId, from, name: NOMBRE, text, waMessageId: `wamid.e2e.023.p10c.${RUN}.${k++}` }),
+      });
+    const leadEn = async (brandId) => {
+      for (let t = 0; t < 30; t++) {
+        const board = (await api("/api/pipeline/board")).json ?? {};
+        const l = (board.leads ?? []).find((x) => x.contact.name === NOMBRE && x.brand?.id === brandId);
+        if (l) return { lead: l, board };
+        await sleep(500);
+      }
+      return { lead: null, board: null };
+    };
+
+    // 1) En servicio con la marca 1.
+    await inbound(uno, "Hola, ya estoy de viaje con ustedes");
+    const { lead: l1, board: b0 } = await leadEn(uno.brandId);
+    const enCurso = (b0?.stages ?? []).find((s) => s.kind === "operation");
+    ok("el viajero tiene lead en la marca 1", Boolean(l1 && enCurso));
+    if (!l1 || !enCurso) return;
+    ok("con una sola marca todavía no es cliente de la casa", l1.house?.isReturning === false, JSON.stringify(l1.house));
+    const enViaje = await api(`/api/pipeline/leads/${l1.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ stageId: enCurso.id, serviceStartDate: dia(0), serviceEndDate: HASTA, amountCents: 99000 }),
+    });
+    ok("su trato en la marca 1 pasa a «En curso» con fechas y monto", enViaje.res.ok, `status=${enViaje.res.status} ${JSON.stringify(enViaje.json)}`);
+
+    // 2) Escribe a la marca 2.
+    const promptCon = async (conn, marker) => {
+      await inbound(conn, `Hola, quiero cotizar otro tour ${marker}`);
+      let system = "";
+      for (let t = 0; t < 40 && !system; t++) {
+        await sleep(500);
+        system = (await api(`/api/dev/ai-mock/v1/chat/completions?contains=${marker}`)).json?.system ?? "";
+      }
+      return system;
+    };
+    const pInterno = await promptCon(dos, `casa-${RUN}-a`);
+    ok("el agente de la marca 2 recibe el bloque «Cliente conocido»", pInterno.includes("CLIENTE CONOCIDO") && pInterno.includes(NOMBRE), pInterno.slice(0, 400));
+    ok("con su servicio en curso y hasta qué fecha", pInterno.includes(`hasta el ${HASTA}`) && pInterno.includes("fechas compatibles"));
+    ok(
+      "y ninguna ficha ni producto de la marca 1",
+      pInterno !== "" && !pInterno.includes(F1) && !pInterno.includes(CAT1) && !pInterno.includes("99000") && !pInterno.includes("990.00")
+    );
+    ok("en modo interno el prompt prohíbe nombrar otras marcas y no nombra a la 1", pInterno.includes("No nombres a otras marcas") && pInterno.includes("Nunca menciones otras marcas") && !pInterno.includes(NOMBRE1));
+
+    const { lead: l2 } = await leadEn(dos.brandId);
+    ok("nace su lead en la marca 2", Boolean(l2));
+    if (!l2) return;
+    const exp = await api(`/api/contacts/${l2.contact.id}/export`);
+    const historia = exp.json?.stageHistory ?? exp.json?.data?.stageHistory ?? [];
+    const nacimiento = historia.find((e) => e.leadId === l2.id && !e.fromStageId);
+    ok("con origen cliente_de_la_casa en su historial", nacimiento?.source === "cliente_de_la_casa", JSON.stringify(nacimiento));
+    ok(
+      "la tarjeta de la marca 2 lo marca como cliente de la casa, en servicio con la 1",
+      l2.house?.isReturning === true && l2.house?.inService === true &&
+        l2.house?.otherBrands?.some((b) => b.id === uno.brandId && b.stageKind === "operation"),
+      JSON.stringify(l2.house)
+    );
+    const conv2 = ((await api("/api/conversations")).json?.conversations ?? []).find((c) => c.contact?.name === NOMBRE && c.brand?.id === dos.brandId);
+    ok("y la fila de la bandeja también", conv2?.house?.isReturning === true && conv2?.house?.otherBrands?.[0]?.name === NOMBRE1, JSON.stringify(conv2?.house));
+
+    const cola = (await api("/api/operations")).json ?? {};
+    const fila = (cola.inProgress ?? []).find((l) => l.id === l1.id);
+    ok(
+      `operaciones ve al viajero «cotizando en ${NOMBRE2}»`,
+      fila?.quotingIn?.some((b) => b.id === dos.brandId && b.name === NOMBRE2) === true,
+      JSON.stringify(fila?.quotingIn)
+    );
+
+    const ficha = (await api(`/api/contacts/${l2.contact.id}?brandId=${dos.brandId}`)).json?.house;
+    ok("la dueña ve en el panel sus tratos en ambas marcas, con montos", ficha?.deals?.length === 2 && ficha.deals.some((d) => d.brand.id === uno.brandId && d.amountCents === 99000), JSON.stringify(ficha));
+
+    // 3) Modo abierto: ahora sí la nombra, como parte del grupo.
+    await modo("abierto");
+    const pAbierto = await promptCon(dos, `casa-${RUN}-b`);
+    ok("en modo abierto el prompt nombra a la otra marca como del mismo grupo", pAbierto.includes("mismo grupo") && pAbierto.includes(`«${NOMBRE1}»`) && !pAbierto.includes("No nombres a otras marcas"), pAbierto.slice(0, 400));
+    ok("y sigue sin fichas ni productos de la marca 1", pAbierto !== "" && !pAbierto.includes(F1) && !pAbierto.includes(CAT1));
+    await modo("interno");
+
+    // 4) Un vendedor limitado a la marca 2.
+    const VEND = { name: "Ventas Dos", email: `vend2-${RUN}@vocero.test`, password: "password-e2e-123" };
+    const alta = await api("/api/settings/team", { method: "POST", body: JSON.stringify({ ...VEND, role: "member", brandIds: [dos.brandId] }) });
+    ok("la dueña da de alta a un vendedor de la marca 2", alta.res.status === 201, `status=${alta.res.status} ${JSON.stringify(alta.json)}`);
+    const ownerCookie = cookie;
+    cookie = "";
+    const entra = await api("/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { "x-forwarded-for": "10.23.10.2" },
+      body: JSON.stringify({ email: VEND.email, password: VEND.password }),
+    });
+    ok("el vendedor inicia sesión", entra.res.ok && cookie !== "", `status=${entra.res.status}`);
+    try {
+      const convV = ((await api("/api/conversations")).json?.conversations ?? []).find((c) => c.contact?.name === NOMBRE);
+      ok(
+        "recibe house.otherBrands con la marca 1, sin montos",
+        convV?.house?.otherBrands?.some((b) => b.id === uno.brandId && b.stageKind === "operation") === true &&
+          !JSON.stringify(convV?.house).match(/amount|99000/),
+        JSON.stringify(convV?.house)
+      );
+      const boardV = (await api("/api/pipeline/board")).json?.leads ?? [];
+      ok("en su tablero solo está el lead de la marca 2, con el distintivo", boardV.some((l) => l.id === l2.id && l.house?.isReturning) && !boardV.some((l) => l.id === l1.id));
+      const panel = (await api(`/api/contacts/${l2.contact.id}?brandId=${dos.brandId}`)).json?.house;
+      const deUno = panel?.deals?.find((d) => d.brand.id === uno.brandId);
+      ok(
+        "en el panel ve el nombre y estado del trato de la marca 1, sin monto ni conversación",
+        Boolean(deUno) && deUno.stage?.kind === "operation" && !("amountCents" in deUno) && !("conversationId" in deUno) && !("leadId" in deUno),
+        JSON.stringify(deUno)
+      );
+      ok("y no abre la conversación de la marca 1 (404)", (await api(`/api/conversations/${l1.conversationId}`)).res.status === 404);
+    } finally {
+      cookie = ownerCookie;
+    }
+  } finally {
+    await api("/api/brands", { method: "PATCH", body: JSON.stringify({ houseRecognition: "interno" }) });
+    for (const id of kbIds) await api(`/api/kb/${id}`, { method: "DELETE" });
+    if (catalogItemId) await api(`/api/catalog/${catalogItemId}`, { method: "DELETE" });
+    cookie = mainCookie;
+  }
+}
+/* ===== fin 023 paso 10c ===== */
+
+/* ============================================================
+ * 023 paso 12a — Coexistencia con la app WhatsApp Business
+ *
+ * En la empresa principal, una marca propia con su número en modo
+ * coexistencia: guardarlo pide a Meta contactos e historial una sola vez; el
+ * webhook `history` importa los mensajes con su fecha original sin despertar
+ * al agente, sin no leídos y sin leads, y repetirlo no duplica; el aviso
+ * 2593109 se registra sin fallar; `account_update` desconecta y reconecta.
+ * ============================================================ */
+
+async function coexistenciaChecks() {
+  console.log("\n== 023: coexistencia con la app WhatsApp Business (paso 12a) ==");
+  const RUN = Date.now().toString(36);
+  const PNC = `PN-E2E-COEX-${RUN}`;
+  const WABA = `WABA-E2E-COEX-${RUN}`;
+  const NEGOCIO = "15550009999";
+  const marca = await api("/api/brands", { method: "POST", body: JSON.stringify({ name: `Coexistencia ${RUN}`, color: "#0d5bff" }) });
+  const brandId = marca.json?.brand?.id;
+  ok("una marca propia para la coexistencia", Boolean(brandId), `status=${marca.res.status} ${JSON.stringify(marca.json)}`);
+  if (!brandId) return;
+
+  const estado = async () => (await api(`/api/dev/wa-mock/coexistence?phoneNumberId=${encodeURIComponent(PNC)}`)).json ?? {};
+  const entregar = (field, value, entryId) =>
+    api("/api/dev/wa-mock/coexistence", { method: "POST", body: JSON.stringify({ field, value, ...(entryId ? { entryId } : {}) }) });
+  const metadata = { display_phone_number: NEGOCIO, phone_number_id: PNC };
+  const conexion = async () =>
+    ((await api("/api/settings/whatsapp")).json?.connections ?? []).find((c) => c.brandId === brandId)?.connection ?? null;
+
+  // 1) Alta en modo coexistencia: dos llamadas, una por tipo, y ninguna más.
+  const guardar = () =>
+    api("/api/settings/whatsapp", {
+      method: "PUT",
+      body: JSON.stringify({ wabaId: WABA, phoneNumberId: PNC, token: "tok-e2e-coex", brandId, onboardingMode: "coexistence" }),
+    });
+  const g1 = await guardar();
+  ok("guardar el número en modo coexistencia", g1.res.ok, `status=${g1.res.status} ${JSON.stringify(g1.json)}`);
+  const e1 = await estado();
+  const tipos = (e1.calls ?? []).map((c) => c.syncType);
+  ok(
+    "provoca dos llamadas a smb_app_data, una por tipo (contactos y luego historial)",
+    JSON.stringify(tipos) === JSON.stringify(["smb_app_state_sync", "history"]),
+    JSON.stringify(tipos)
+  );
+  const st1 = e1.credential?.syncState ?? {};
+  ok(
+    "y registra el plazo de 24 horas y el request_id de cada una",
+    Date.parse(st1.deadlineAt) - Date.parse(st1.onboardedAt) === 86_400_000 &&
+      Boolean(st1.contacts?.requestId) && Boolean(st1.history?.requestId),
+    JSON.stringify(st1)
+  );
+  const g2 = await guardar();
+  const e2 = await estado();
+  ok("guardarlo otra vez no vuelve a llamar", g2.res.ok && (e2.calls ?? []).length === 2, JSON.stringify((e2.calls ?? []).map((c) => c.syncType)));
+  const c1 = await conexion();
+  ok("la pantalla de WhatsApp sabe que el número está en coexistencia", c1?.coexistence?.onboardingMode === "coexistence", JSON.stringify(c1?.coexistence));
+
+  // 2) Contactos de la agenda de la app.
+  const sufijo = String(Date.now()).slice(-6);
+  const AGENDA = `Agenda Coex ${RUN}`;
+  await entregar("smb_app_state_sync", {
+    messaging_product: "whatsapp",
+    metadata,
+    state_sync: [
+      {
+        type: "contact",
+        contact: { full_name: AGENDA, first_name: "Agenda", phone_number: `51987${sufijo}`, user_id: `US.coex.${RUN}` },
+        action: "add",
+        metadata: { timestamp: String(Math.floor(Date.now() / 1000)) },
+      },
+    ],
+  });
+  let agendado = null;
+  for (let t = 0; t < 20 && !agendado; t++) {
+    await sleep(300);
+    agendado = ((await api(`/api/contacts?q=${encodeURIComponent(AGENDA)}`)).json?.contacts ?? []).find((c) => c.name === AGENDA) ?? null;
+  }
+  ok("smb_app_state_sync crea el contacto de la agenda de la app", Boolean(agendado));
+
+  // 3) El negocio no compartió el historial: se registra sin fallar.
+  const declinado = await entregar("history", {
+    messaging_product: "whatsapp",
+    metadata,
+    history: [{ errors: [{ code: 2593109, title: "History sync is turned off by the business from the WhatsApp Business App", error_data: { details: "History sharing is turned off by the business" } }] }],
+  });
+  let e3 = {};
+  for (let t = 0; t < 20; t++) {
+    await sleep(300);
+    e3 = await estado();
+    if (e3.credential?.syncState?.history?.status === "declined") break;
+  }
+  ok(
+    "el aviso 2593109 queda registrado y el número sigue conectado",
+    declinado.res.ok && e3.credential?.syncState?.history?.status === "declined" && e3.credential?.status === "connected",
+    JSON.stringify(e3.credential)
+  );
+
+  // 4) Historial: 50 mensajes en dos chats, con sus fechas.
+  const leadsMarca = async () => ((await api("/api/pipeline/board")).json?.leads ?? []).filter((l) => l.brand?.id === brandId).length;
+  const leads0 = await leadsMarca();
+  const base = Math.floor(Date.now() / 1000) - 40 * 86_400;
+  const clientes = [`51988${sufijo}1`, `51988${sufijo}2`];
+  const esperado = new Map();
+  const hilos = clientes.map((tel, h) => ({
+    id: tel,
+    context: { wa_id: tel, user_id: `US.coex.${RUN}.${h}` },
+    messages: Array.from({ length: h === 0 ? 30 : 20 }, (_, i) => {
+      const ts = base + h * 10_000 + i * 60;
+      const id = `wamid.e2e.coex.${RUN}.${h}.${i}`;
+      const deCliente = i % 2 === 0;
+      esperado.set(id, { ts, direction: deCliente ? "in" : "out" });
+      return {
+        from: deCliente ? tel : NEGOCIO,
+        ...(deCliente ? { from_user_id: `US.coex.${RUN}.${h}` } : {}),
+        id,
+        timestamp: String(ts),
+        type: "text",
+        text: { body: `historial ${RUN} ${h}.${i}` },
+        history_context: { status: deCliente ? "DELIVERED" : "READ" },
+      };
+    }),
+  }));
+  const historial = {
+    messaging_product: "whatsapp",
+    metadata,
+    history: [{ metadata: { phase: 1, chunk_order: 1, progress: 100 }, threads: hilos }],
+  };
+  const h1 = await entregar("history", historial);
+  ok("el webhook history se acepta", h1.res.ok, `status=${h1.res.status}`);
+
+  const mensajesMarca = async () => {
+    const convs = ((await api("/api/conversations")).json?.conversations ?? []).filter((c) => c.brand?.id === brandId);
+    const todos = [];
+    for (const c of convs) {
+      const ms = (await api(`/api/conversations/${c.id}/messages`)).json?.messages ?? [];
+      todos.push(...ms.filter((m) => String(m.text ?? "").startsWith(`historial ${RUN}`)));
+    }
+    return { convs, todos };
+  };
+  let vista = { convs: [], todos: [] };
+  for (let t = 0; t < 30; t++) {
+    await sleep(500);
+    vista = await mensajesMarca();
+    if (vista.todos.length >= 50) break;
+  }
+  ok("50 mensajes importados", vista.todos.length === 50, `${vista.todos.length}`);
+  const porTexto = new Map([...esperado.keys()].map((id) => {
+    const [h, i] = id.split(".").slice(-2);
+    return [`historial ${RUN} ${h}.${i}`, esperado.get(id)];
+  }));
+  const conFecha = vista.todos.filter((m) => {
+    const e = porTexto.get(m.text);
+    return e && Date.parse(m.createdAt) === e.ts * 1000 && m.direction === e.direction;
+  });
+  ok("cada uno con su fecha original y su dirección", conFecha.length === 50, `${conFecha.length}/50`);
+  ok("los salientes quedan como enviados desde la app (manual)", vista.todos.filter((m) => m.direction === "out").every((m) => m.origin === "manual"));
+  const chats = vista.convs.filter((c) => clientes.some((tel) => String(c.contact.phone ?? "").endsWith(tel.slice(-9))));
+  ok("dos conversaciones en la marca del número", chats.length === 2, JSON.stringify(vista.convs.map((c) => c.contact.phone)));
+  ok("sin no leídos y sin abrir la ventana de 24 horas", chats.every((c) => c.unreadCount === 0 && c.lastInboundAt === null && c.windowOpen === false), JSON.stringify(chats.map((c) => [c.unreadCount, c.lastInboundAt])));
+  await sleep(1000);
+  const e4 = await estado();
+  ok("cero turnos de agente encolados", e4.queuedAgentJobs === 0, `${e4.queuedAgentJobs}`);
+  ok("cero leads nuevos", (await leadsMarca()) === leads0, `${leads0} → ${await leadsMarca()}`);
+  ok("el avance 100 marca el historial como terminado", e4.credential?.syncState?.history?.status === "done" && Boolean(e4.credential?.syncedAt), JSON.stringify(e4.credential?.syncState?.history));
+
+  const h2 = await entregar("history", historial);
+  await sleep(1500);
+  const repetido = await mensajesMarca();
+  ok("enviarlo dos veces no duplica", h2.res.ok && repetido.todos.length === 50, `${repetido.todos.length}`);
+
+  // 5) Desconexión y reconexión avisadas por Meta.
+  await entregar(
+    "account_update",
+    {
+      event: "PARTNER_REMOVED",
+      waba_info: { waba_id: WABA, owner_business_id: "BIZ-E2E" },
+      disconnection_info: { reason: "PRIMARY_INACTIVITY", initiated_by: "SYSTEM" },
+    },
+    WABA
+  );
+  let c2 = null;
+  for (let t = 0; t < 20; t++) {
+    await sleep(300);
+    c2 = await conexion();
+    if (c2?.status === "reconnect_required") break;
+  }
+  ok(
+    "account_update PARTNER_REMOVED deja la credencial en reconnect_required",
+    c2?.status === "reconnect_required" && c2?.coexistence?.disconnection?.event === "PARTNER_REMOVED",
+    JSON.stringify(c2)
+  );
+  await entregar("account_update", { event: "ACCOUNT_RECONNECTED" }, WABA);
+  let c3 = null;
+  for (let t = 0; t < 20; t++) {
+    await sleep(300);
+    c3 = await conexion();
+    if (c3?.status === "connected") break;
+  }
+  ok("ACCOUNT_RECONNECTED la devuelve a connected", c3?.status === "connected" && !c3?.coexistence?.disconnection, JSON.stringify(c3));
+}
+/* ===== fin 023 paso 12a ===== */
+
+/* ============================================================
+ * 023 paso 13 — La plantilla de un cliente con tres marcas
+ * (docs/plantillas/inkasmundo.json) cargada con scripts/org-apply.mjs.
+ * ============================================================ */
+
+async function plantillaMarcasChecks() {
+  console.log("\n== 023: plantilla con tres marcas (org-apply) ==");
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  // Asíncrono: bloquear el proceso dejaría muertas las conexiones abiertas.
+  const run = promisify(execFile);
+  const OWNER = { email: "inkasmundo@local.test", password: "password-e2e-123" };
+  // El límite de inicios de sesión es por IP y a estas alturas del arnés ya
+  // está gastado: el proceso hijo se presenta con una dirección propia.
+  const IP = "10.23.13.1";
+  const comoOtraIp = `data:text/javascript,const f=globalThis.fetch;globalThis.fetch=(u,o={})=>f(u,{...o,headers:{...o.headers,"x-forwarded-for":"${IP}"}})`;
+  const aplicar = async () => {
+    try {
+      const { stdout } = await run(
+        process.execPath,
+        ["--import", comoOtraIp, "scripts/org-apply.mjs", "--config", "docs/plantillas/inkasmundo.json", "--base", BASE,
+          "--admin-email", "e2e@vocero.test", "--admin-password", "password-e2e-123",
+          "--owner-email", OWNER.email, "--owner-password", OWNER.password],
+        { encoding: "utf8", timeout: 300_000 }
+      );
+      return stdout;
+    } catch (err) {
+      return `ERROR ${err.stdout ?? ""} ${err.stderr ?? err}`;
+    }
+  };
+  const una = await aplicar();
+  ok("org-apply carga la plantilla", una.includes("Listo.") && !una.startsWith("ERROR"), una.slice(-800));
+  const dos = await aplicar();
+  ok("ejecutarla otra vez no falla", dos.includes("Listo.") && !dos.startsWith("ERROR"), dos.slice(-800));
+  ok("la segunda pasada no añade fichas", !/fichas: \+[1-9]/.test(dos), dos);
+
+  const mainCookie = cookie;
+  cookie = "";
+  try {
+    const login = await api("/api/auth/sign-in/email", { method: "POST", headers: { "x-forwarded-for": IP }, body: JSON.stringify(OWNER) });
+    ok("la dueña de la plantilla entra", login.res.ok && cookie !== "", `status=${login.res.status}`);
+    const marcas = (await api("/api/brands")).json?.brands ?? [];
+    ok("tres marcas, sin duplicados", marcas.length === 3 && new Set(marcas.map((m) => m.name)).size === 3, JSON.stringify(marcas.map((m) => m.name)));
+    const conexiones = (await api("/api/settings/whatsapp")).json?.connections ?? [];
+    const etapas = (await api("/api/pipeline/stages")).json?.stages ?? [];
+    ok("la etapa de operación se llama «En viaje»", etapas.some((e) => e.kind === "operation" && e.name === "En viaje"), JSON.stringify(etapas.map((e) => e.name)));
+    const fuentes = (await api("/api/knowledge/sources?brandId=shared")).json?.sources ?? [];
+    ok("el conocimiento operativo compartido no se duplica", fuentes.length === 1 && fuentes[0]?.audience === "operaciones", JSON.stringify(fuentes.map((f) => [f.title, f.audience])));
+
+    const NUMEROS = { "PN-INKAS": "Inkas Mundo Exploring", "PN-QISPI": "Qispi Team", "PN-ADVENTURES": "Adventures Machupicchu" };
+    let i = 0;
+    for (const [pn, marca] of Object.entries(NUMEROS)) {
+      ok(`${pn} quedó en «${marca}»`, conexiones.find((c) => c.brandName === marca)?.connection?.phoneNumberId === pn, JSON.stringify(conexiones.map((c) => [c.brandName, c.connection?.phoneNumberId])));
+      const from = `5198${String(Date.now()).slice(-6)}${i++}`;
+      await api("/api/dev/wa-mock/inbound", {
+        method: "POST",
+        body: JSON.stringify({ phoneNumberId: pn, from, name: "Viajera", text: "Hola, quiero información de sus tours", waMessageId: `wamid.e2e.023.13.${Date.now()}.${i}` }),
+      });
+      let textos = [];
+      for (let t = 0; t < 120; t++) {
+        await sleep(500);
+        const outbox = (await (await fetch(`${BASE}/api/dev/wa-mock/outbox`)).json()).outbox ?? [];
+        textos = outbox.filter((e) => e.phoneNumberId === pn && String(e.to).endsWith(from.slice(-9))).map((e) => e.body?.text?.body ?? "");
+        if (textos.some((x) => x.includes(marca))) break;
+      }
+      ok(`${pn} responde con el nombre de su agencia`, textos.some((x) => x.includes(marca)), JSON.stringify(textos));
+    }
+  } finally {
+    cookie = mainCookie;
+  }
+}
+/* ===== fin 023 paso 13 ===== */
+
+/* ============================================================
+ * 023 paso 12b — Alta con Embedded Signup. Apagada (por defecto): la ruta no
+ * existe. Con WA_EMBEDDED_SIGNUP=on, META_APP_ID, META_ES_CONFIG_ID y
+ * META_APP_SECRET: el canje contra el mock guarda el número en coexistencia.
+ * ============================================================ */
+async function embeddedSignupChecks() {
+  console.log("\n== 023: alta con Embedded Signup (paso 12b) ==");
+  const URL_ES = "/api/settings/whatsapp/embedded";
+  const on =
+    /^(on|1|true|si|sí|yes)$/i.test((process.env.WA_EMBEDDED_SIGNUP ?? "").trim()) &&
+    ["META_APP_ID", "META_ES_CONFIG_ID", "META_APP_SECRET"].every((k) => {
+      const v = (process.env[k] ?? "").trim();
+      return v && !v.startsWith("REEMPLAZA_");
+    });
+  const get = await api(URL_ES);
+  if (!on) {
+    const post = await api(URL_ES, { method: "POST", body: JSON.stringify({ code: "x", wabaId: "y" }) });
+    ok("Embedded Signup apagado: la ruta responde 404", get.res.status === 404 && post.res.status === 404, `get=${get.res.status} post=${post.res.status}`);
+    return;
+  }
+  ok(
+    "Embedded Signup encendido: entrega identificadores y no el secreto",
+    get.res.ok && get.json?.appId === process.env.META_APP_ID && !JSON.stringify(get.json).includes(process.env.META_APP_SECRET),
+    `status=${get.res.status}`
+  );
+  const RUN = Date.now().toString(36);
+  const marca = await api("/api/brands", { method: "POST", body: JSON.stringify({ name: `Signup ${RUN}`, color: "#0d5bff" }) });
+  const brandId = marca.json?.brand?.id;
+  const malo = await api(URL_ES, { method: "POST", body: JSON.stringify({ code: "codigo-invalid", wabaId: `WABA-ES-${RUN}`, brandId }) });
+  ok("un código vencido no guarda nada y lo explica", malo.res.status === 422, `status=${malo.res.status}`);
+  const alta = await api(URL_ES, { method: "POST", body: JSON.stringify({ code: `ok-${RUN}`, wabaId: `WABA-ES-${RUN}`, brandId }) });
+  ok("el canje contra el mock conecta el número", alta.res.ok && !JSON.stringify(alta.json).includes("tok-es-"), `status=${alta.res.status} ${JSON.stringify(alta.json)}`);
+  const conn = ((await api("/api/settings/whatsapp")).json?.connections ?? []).find((c) => c.brandId === brandId)?.connection;
+  ok(
+    "la credencial queda en coexistencia con la sincronización pedida",
+    conn?.phoneNumberId === `PN-WABA-ES-${RUN}` && conn?.coexistence?.onboardingMode === "coexistence" && conn?.coexistence?.history === "requested",
+    JSON.stringify(conn)
+  );
 }

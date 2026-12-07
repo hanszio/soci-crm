@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
@@ -23,6 +24,9 @@ const ADS_TAB: Tab = { href: "/settings/ads", label: "Anuncios" };
 /** 017 — "Messenger" solo si el canal está encendido con CHANNELS. */
 const MESSENGER_TAB: Tab = { href: "/settings/messenger", label: "Messenger" };
 
+/** 023 — "Marcas" es de dueño y admin: ahí se crea la segunda. */
+const BRANDS_TAB: Tab = { href: "/settings/brands", label: "Marcas" };
+
 export function SettingsNav({
   agenda = false,
   atribucion = false,
@@ -33,13 +37,23 @@ export function SettingsNav({
   messenger?: boolean;
 }) {
   const pathname = usePathname();
+  const [managesBrands, setManagesBrands] = useState(false);
+  useEffect(() => {
+    // El rol propio viaja en el perfil del agente (como en el panel del contacto).
+    void fetch("/api/agent/profile")
+      .then((r) => (r.ok ? (r.json() as Promise<{ role?: string }>) : null))
+      .then((d) => setManagesBrands(d?.role === "owner" || d?.role === "admin"))
+      .catch(() => null);
+  }, []);
   // Qué pestañas existen lo decide el servidor y baja por prop: este es un
   // componente de cliente y no puede leer variables de entorno.
   // Messenger va junto a WhatsApp: son las dos conexiones de mensajería.
   const tabs = [
     ...TABS.slice(0, 1),
     ...(messenger ? [MESSENGER_TAB] : []),
-    ...TABS.slice(1),
+    ...TABS.slice(1, 2),
+    ...(managesBrands ? [BRANDS_TAB] : []),
+    ...TABS.slice(2),
     ...(agenda ? [AGENDA_TAB] : []),
     ...(atribucion ? [ADS_TAB] : []),
   ];

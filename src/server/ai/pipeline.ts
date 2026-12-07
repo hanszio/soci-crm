@@ -1,5 +1,6 @@
-import { asc, desc, eq, gt, ne } from "drizzle-orm";
+import { asc, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
+import type { Audience } from "@/lib/db/schema";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
 import { moveLeadToStage as moveLeadThroughHistory } from "@/server/leads/stage-history";
@@ -16,6 +17,13 @@ import { decideTurn, markDecision } from "@/server/jev/decide";
 import { isCourtesyPlan, type Plan } from "@/server/jev/route";
 import { loadSay, type Say } from "@/server/replies/bank";
 import { getBranding } from "@/server/branding";
+import { getDefaultBrand } from "@/server/brands";
+import {
+  getHouseProfile,
+  getHouseRecognition,
+  knownCustomerFor,
+  type KnownCustomer,
+} from "@/server/contacts/house-profile";
 import {
   agentActionSchema,
   degradeAction,
@@ -23,7 +31,7 @@ import {
   type AgentActionType,
 } from "@/server/ai/actions";
 import { applyHandoff, matchesHandoffIntent } from "@/server/ai/handoff";
-import { buildAgentSystemPrompt, renderKb } from "@/server/ai/prompts";
+import { buildAgentSystemPrompt, renderBusinessHours, renderKb } from "@/server/ai/prompts";
 import { renderCatalog, renderCatalogContent } from "@/server/catalog/prompt";
 import { rankFichas } from "@/server/knowledge/fichas";
 import { gradePassages, MAX_EVIDENCE, MAX_GRADED, selectEvidence, summarizeGrades } from "@/server/knowledge/grade";
@@ -54,6 +62,7 @@ import {
   buildOutboundContext,
   reviewAuthoredAction,
   shouldDiscardStale,
+  restrictToOperations,
 } from "@/server/ai/turn-guard";
 
 /**
@@ -131,7 +140,14 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   const profileRows = await db
     .select()
     .from(schema.agentProfile)
-    .where(eq(schema.agentProfile.organizationId, organizationId))
+    // 024: un perfil por marca; se toma el de la marca de la conversación.
+    .where(
+      scoped(
+        schema.agentProfile.organizationId,
+        organizationId,
+        eq(schema.agentProfile.brandId, conversation.brandId)
+      )
+    )
     .limit(1);
   const profile = profileRows[0];
   if (!profile) return;
@@ -156,7 +172,27 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   // repetir lo ya dicho en la conversación.
   const outs = history.filter((m) => m.direction === "out" && m.text);
   const usedTexts = outs.map((m) => m.text!);
-  const branding = await getBranding(organizationId).catch(() => null);
+  // 023 — Todo lo que sabe el turno sale de la marca de la conversación.
+  const brandId = conversation.brandId;
+  const branding = await getBranding(organizationId, brandId).catch(() => null);
+  // 025 — Modo operaciones: el lead de esta marca tiene el servicio en curso.
+  // Mismo agente y tono, pero no vende ni agenda; atiende logística con el
+  // conocimiento operativo y deriva las incidencias a una persona.
+  const operations = await leadInOperation(organizationId, conversation.contactId, brandId).catch(() => false);
+  const audiences: Audience[] = operations ? ["operaciones", "ambos"] : ["ventas", "ambos"];
+  // 10c — Cliente de la casa: si ya tiene historia con otra marca, el prompt
+  // lo sabe (nombre, idioma, servicio en curso). Solo eso: el catálogo y el
+  // conocimiento siguen siendo los de esta marca. Un fallo deja el turno igual.
+  const knownCustomer = conversation.isTest
+    ? null
+    : await loadKnownCustomer(organizationId, conversation.contactId, brandId).catch(() => null);
+  const businessHours = branding
+    ? renderBusinessHours({
+        brandName: branding.name,
+        weeklyHours: branding.businessHours,
+        timezone: branding.timezone,
+      })
+    : null;
 
   // 021 — En qué idioma se atiende este turno. El idioma es pegajoso: un «ok»
   // no lo cambia; un mensaje claro en otro idioma sí, y queda en la conversación.
@@ -185,6 +221,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     : null;
   const say = await loadSay({
     organizationId,
+    brandId,
     formality: profile.formality,
     usedTexts,
     slots: { agente: profile.name, negocio: branding?.name },
@@ -198,7 +235,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     return;
   }
 
-  const agenda = agendaEnabled();
+  const agenda = agendaEnabled() && !operations;
 
   // Patrón de respaldo ANTES del LLM (FR-022). Con la política `cita`, pedir
   // un humano se convierte en ofrecer una llamada agendada: el dueño no vive
@@ -209,7 +246,8 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       agenda,
       hasActiveBooking: await hasActiveBooking(
         organizationId,
-        conversation.contactId
+        conversation.contactId,
+        brandId
       ).catch(() => false),
       reason: null,
     });
@@ -239,12 +277,22 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   const kb = await db
     .select()
     .from(schema.kbEntry)
-    .where(eq(schema.kbEntry.organizationId, organizationId))
+    .where(
+      scoped(
+        schema.kbEntry.organizationId,
+        organizationId,
+        or(eq(schema.kbEntry.brandId, brandId), isNull(schema.kbEntry.brandId)),
+        inArray(schema.kbEntry.audience, audiences)
+      )
+    )
     .orderBy(asc(schema.kbEntry.createdAt));
-  const catalog = await listActiveItems(organizationId).catch((err) => {
-    console.warn(`[agente] no pude leer el catálogo: ${err}`);
-    return [];
-  });
+  // 025: con el servicio en curso no hay catálogo de ventas.
+  const catalog = operations
+    ? []
+    : await listActiveItems(organizationId, brandId).catch((err) => {
+        console.warn(`[agente] no pude leer el catálogo: ${err}`);
+        return [];
+      });
   // Archivos que ya salieron en esta conversación (para no repetirlos).
   const sentFileNames = new Set<string>();
   if (catalog.length > 0) {
@@ -274,7 +322,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   if (agenda) {
     try {
       const [settings, current] = await Promise.all([
-        getSettings(organizationId),
+        getSettings(organizationId, brandId),
         getOffers(organizationId, conversationId),
       ]);
       offers = current;
@@ -285,6 +333,9 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       console.warn(`[agente] no pude leer la oferta vigente: ${err}`);
     }
   }
+  // 023 — Con varias marcas, la dirección de la marca vale aunque no haya agenda.
+  const brandAddress = branding?.multiBrand ? branding.address : null;
+  address = address ?? brandAddress;
   // Lo dicho hasta ahora, sin el mensaje que se está contestando.
   const convo = history
     .filter((m) => m.text && m.id !== lastInbound.id)
@@ -366,7 +417,12 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     // Sin documentos cargados la búsqueda devuelve vacío y el turno es el de
     // siempre.
     const candidates: Passage[] = retrievalQuery
-      ? await retrieve(organizationId, retrievalQuery, { limit: MAX_GRADED, context: retrievalContext })
+      ? await retrieve(organizationId, retrievalQuery, {
+          brandId,
+          limit: MAX_GRADED,
+          context: retrievalContext,
+          audience: operations ? "operaciones" : "ventas",
+        })
       : [];
     const jevActive = jevEnabled() && profile.jevMode !== "off";
     let passages: Passage[] = candidates.slice(0, MAX_EVIDENCE);
@@ -410,6 +466,12 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           language,
           primaryLanguage,
           adHeadline,
+          brandName: branding?.multiBrand ? branding.name : null,
+          operations,
+          knownCustomer,
+          businessHours: [brandAddress ? `Dirección de ${branding!.name}: ${brandAddress}` : null, businessHours]
+            .filter(Boolean)
+            .join("\n"),
         }),
       },
       ...history
@@ -465,6 +527,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       catalog,
       passages,
       address,
+      businessHours,
       offers,
       now,
     });
@@ -476,7 +539,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     try {
       const mode = profile.guardMode;
       if ((mode === "shadow" || mode === "on") && authoredText(decidedAction) !== null) {
-        const activeBooking = await hasActiveBooking(organizationId, conversation.contactId).catch(() => false);
+        const activeBooking = await hasActiveBooking(organizationId, conversation.contactId, brandId).catch(() => false);
         const customerTexts = history.filter((m) => m.direction === "in" && m.text).map((m) => m.text!);
         const review = await reviewAuthoredAction(decidedAction, {
           mode,
@@ -552,6 +615,13 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     polishWording(text, { language, formality: profile.formality, voseo: wantsVoseo(profile) })
   );
   let action: AgentActionType = withGreeting(decidedAction, greeting);
+  if (operations) {
+    action = restrictToOperations(action);
+    // Pasar a una persona sin decir nada se ve como «no me respondieron».
+    if (action.action === "handoff" && !action.farewell) {
+      action = { ...action, farewell: say("pasar_a_asesor") };
+    }
+  }
 
   // Política de cierre: el modelo quiere escalar, pero con `cita` eso se
   // convierte en ofrecer una llamada, salvo que ya haya cita o el motivo sea
@@ -562,7 +632,8 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       agenda,
       hasActiveBooking: await hasActiveBooking(
         organizationId,
-        conversation.contactId
+        conversation.contactId,
+        brandId
       ).catch(() => false),
       reason: action.reason ?? null,
     });
@@ -674,7 +745,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   // activo; si no, se degrada a texto. El sandbox del Laboratorio no manda
   // nada: registra "[archivo: título]" en la conversación de prueba.
   if (action.action === "send_product") {
-    const item = await getSendableItem(organizationId, action.itemId);
+    const item = await getSendableItem(organizationId, action.itemId, brandId);
     if (!item) {
       console.warn(`[agente] send_product con id inválido: ${action.itemId}`);
       action = degradeAction(action);
@@ -709,7 +780,12 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     if (!stage) {
       action = degradeAction(action);
     } else {
-      await moveLeadToStage(organizationId, conversation.contactId, stage.id);
+      await moveLeadToStage(
+        organizationId,
+        conversation.contactId,
+        conversation.brandId,
+        stage.id
+      );
       publish(organizationId, {
         type: "conversation.updated",
         data: { conversation: { id: conversationId } },
@@ -881,6 +957,7 @@ function buildKnowledge(input: {
   catalog: Parameters<typeof renderCatalog>[0];
   passages: Passage[];
   address: string | null;
+  businessHours: string | null;
   offers: { label: string }[];
   now: string | undefined;
 }): string {
@@ -892,6 +969,7 @@ function buildKnowledge(input: {
     renderCatalog(input.catalog) ?? "",
     input.passages.map((p) => `[${p.title}]\n${p.text}`).join("\n\n"),
     input.address ? `Dirección del local: ${input.address}` : "",
+    input.businessHours ?? "",
     input.offers.length ? `Horarios ofrecidos: ${input.offers.map((o) => o.label).join("; ")}` : "",
     input.now ? `Fecha y hora actual: ${input.now}` : "",
   ]
@@ -950,12 +1028,59 @@ function clearRetry(conversationId: string): void {
 // 020: `applyHandoff` vive en `handoff.ts` (la ingesta lo usa sin ciclo de imports).
 export { applyHandoff };
 
+/** 025 — ¿El lead del contacto en esta marca está en una etapa `operation`? */
+/** 10c — El cliente conocido de la conversación, o null si no lo es. */
+async function loadKnownCustomer(
+  organizationId: string,
+  contactId: string,
+  brandId: string
+): Promise<KnownCustomer | null> {
+  const profile = await getHouseProfile(organizationId, contactId);
+  if (!profile.leads.some((l) => l.brand.id !== brandId)) return null;
+  const [contact] = await getDb()
+    .select({ name: schema.contact.name })
+    .from(schema.contact)
+    .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
+    .limit(1);
+  return knownCustomerFor({
+    profile,
+    brandId,
+    contactName: contact?.name ?? null,
+    mode: await getHouseRecognition(organizationId),
+  });
+}
+
+async function leadInOperation(
+  organizationId: string,
+  contactId: string,
+  brandId: string
+): Promise<boolean> {
+  const [row] = await getDb()
+    .select({ kind: schema.pipelineStage.kind })
+    .from(schema.lead)
+    .innerJoin(schema.pipelineStage, eq(schema.pipelineStage.id, schema.lead.stageId))
+    .where(
+      scoped(
+        schema.lead.organizationId,
+        organizationId,
+        eq(schema.lead.contactId, contactId),
+        eq(schema.lead.brandId, brandId)
+      )
+    )
+    .limit(1);
+  return row?.kind === "operation";
+}
+
+/** 023: mueve el lead del contacto EN LA MARCA de la conversación. */
 async function moveLeadToStage(
   organizationId: string,
   contactId: string,
+  conversationBrandId: string | null,
   stageId: string
 ): Promise<void> {
   const db = getDb();
+  const brandId =
+    conversationBrandId ?? (await getDefaultBrand(organizationId)).id;
   const rows = await db
     .select({ id: schema.lead.id })
     .from(schema.lead)
@@ -963,7 +1088,8 @@ async function moveLeadToStage(
       scoped(
         schema.lead.organizationId,
         organizationId,
-        eq(schema.lead.contactId, contactId)
+        eq(schema.lead.contactId, contactId),
+        eq(schema.lead.brandId, brandId)
       )
     )
     .limit(1);
@@ -991,10 +1117,18 @@ async function appendLeadNote(
   note: string
 ): Promise<void> {
   const db = getDb();
+  // La nota vive en el contacto (compartido entre marcas), no en el lead: se
+  // lee y escribe dentro de la empresa.
   const rows = await db
     .select({ id: schema.contact.id, notes: schema.contact.notes })
     .from(schema.contact)
-    .where(eq(schema.contact.id, contactId))
+    .where(
+      scoped(
+        schema.contact.organizationId,
+        organizationId,
+        eq(schema.contact.id, contactId)
+      )
+    )
     .limit(1);
   const contact = rows[0];
   if (!contact) return;

@@ -3,11 +3,19 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { MessageSquareText, X } from "lucide-react";
-import type { FichaDto, FichaValue, PriorityValue, StageDto } from "@/lib/types";
+import type {
+  ContactHouseDto,
+  FichaDto,
+  FichaValue,
+  PriorityValue,
+  StageDto,
+} from "@/lib/types";
 import { formatMoneyCents, parseMoneyToCents } from "@/lib/money";
 import { cn, formatPhone } from "@/lib/utils";
 import { ContactAvatar } from "@/components/avatar";
+import { HouseBadge, HouseDeals } from "@/components/brand-chip";
 import { FichaPanel } from "@/components/ficha-panel";
+import { ServiceForm } from "@/components/operations/service-form";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { PriorityPicker } from "./priority-picker";
@@ -41,18 +49,24 @@ export function LeadDrawer({
   onPriority: (value: PriorityValue | null) => void;
 }) {
   const [ficha, setFicha] = useState<FichaDto>({});
+  // 10c: sus tratos en todas las marcas (cliente de la casa).
+  const [house, setHouse] = useState<ContactHouseDto | null>(null);
   const [monto, setMonto] = useState("");
   const [editandoMonto, setEditandoMonto] = useState(false);
 
   const contactId = lead.contact.id;
+  const brandId = lead.brand.id;
   const moneda = lead.currency ?? currency;
 
   const cargarFicha = useCallback(async () => {
-    const detail = await fetch(`/api/contacts/${contactId}`)
+    const detail = await fetch(
+      `/api/contacts/${contactId}?brandId=${encodeURIComponent(brandId)}`
+    )
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     setFicha(detail?.contact?.ficha ?? {});
-  }, [contactId]);
+    setHouse(detail?.house ?? null);
+  }, [contactId, brandId]);
 
   useEffect(() => {
     setEditandoMonto(false);
@@ -133,6 +147,7 @@ export function LeadDrawer({
                 <p className="text-xs text-text-3">
                   {formatPhone(lead.contact.phone)}
                 </p>
+                <HouseBadge house={lead.house} className="mt-1" />
               </div>
             </div>
 
@@ -149,6 +164,14 @@ export function LeadDrawer({
               </p>
             )}
           </section>
+
+          {/* 10c — Cliente de la casa: sus tratos en todas las marcas. */}
+          {house && house.deals.length > 1 && (
+            <section className="border-b p-4">
+              <p className="mb-2 kicker">Cliente de la casa</p>
+              <HouseDeals house={house} currentBrandId={brandId} />
+            </section>
+          )}
 
           {/* Cuánto */}
           <section className="border-b p-4">
@@ -251,6 +274,12 @@ export function LeadDrawer({
                 );
               })}
             </div>
+          </section>
+
+          {/* 025: cuándo es el servicio */}
+          <section className="border-b p-4">
+            <p className="mb-2 kicker">Servicio</p>
+            <ServiceForm key={lead.id} leadId={lead.id} />
           </section>
 
           {/* Qué se sabe */}

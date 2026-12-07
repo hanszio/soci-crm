@@ -35,6 +35,8 @@ import { hasActiveBooking } from "@/server/agenda/service";
 import { getBranding } from "@/server/branding";
 import { loadSay } from "@/server/replies/bank";
 import { sendText } from "@/server/inbox/send";
+import { getDefaultBrand } from "@/server/brands";
+import { houseBeforeActivity, noteHouseArrival } from "@/server/contacts/house-profile";
 
 /** Tipos de contenido soportados; el resto se ignora sin error. */
 const SUPPORTED_TYPES = new Set([
@@ -177,9 +179,15 @@ export async function getOrCreateContact(
   });
 }
 
+/**
+ * 023 — La conversación vive en una marca: se crea con ella y se busca por
+ * ella. Desde 0024 la llave es una conversación real por (contacto, marca):
+ * `conversation_org_contact_brand_real_uq`.
+ */
 export async function getOrCreateConversation(
   organizationId: string,
   contactId: string,
+  brandId: string,
   opts?: { channel?: Channel; threadRef?: string | null }
 ) {
   const db = getDb();
@@ -188,11 +196,19 @@ export async function getOrCreateConversation(
     .values({
       id: newId("conversation"),
       organizationId,
+      brandId,
       contactId,
       channel: opts?.channel ?? "whatsapp",
       channelThreadRef: opts?.threadRef ?? null,
     })
-    .onConflictDoNothing()
+    .onConflictDoNothing({
+      target: [
+        schema.conversation.organizationId,
+        schema.conversation.contactId,
+        schema.conversation.brandId,
+      ],
+      where: sql`"is_test" = false`,
+    })
     .returning();
   if (inserted[0]) return inserted[0];
 
@@ -200,9 +216,11 @@ export async function getOrCreateConversation(
     .select()
     .from(schema.conversation)
     .where(
-      and(
-        eq(schema.conversation.organizationId, organizationId),
+      scoped(
+        schema.conversation.organizationId,
+        organizationId,
         eq(schema.conversation.contactId, contactId),
+        eq(schema.conversation.brandId, brandId),
         eq(schema.conversation.isTest, false)
       )
     )
@@ -219,6 +237,17 @@ export async function getOrCreateConversation(
     existing.channelThreadRef = opts.threadRef;
   }
   return existing;
+}
+
+/**
+ * 023 — Marca de una credencial de canal (WhatsApp, Instagram, Messenger).
+ * Una fila anterior al relleno de 0023 cae en la marca por defecto.
+ */
+export async function brandOfCredentials(creds: {
+  organizationId: string;
+  brandId: string | null;
+}): Promise<string> {
+  return creds.brandId ?? (await getDefaultBrand(creds.organizationId)).id;
 }
 
 /**
@@ -259,6 +288,7 @@ export async function processMessagesValue(value: WebhookValue): Promise<void> {
     }
     await ingestInboundMessage({
       organizationId,
+      brandId: credentials.brandId,
       identity: resolved,
       waMessageId: msg.id,
       type: msg.type,
@@ -297,7 +327,11 @@ export async function processEchoesValue(value: WebhookValue): Promise<void> {
       continue;
     }
     try {
-      await ingestManualEcho(credentials.organizationId, echo);
+      await ingestManualEcho(
+        credentials.organizationId,
+        credentials.brandId,
+        echo
+      );
     } catch (err) {
       // Un echo malformado jamás tumba el webhook (edge case del spec).
       console.error(`[webhook] error procesando echo ${echo.id}:`, err);
@@ -307,6 +341,7 @@ export async function processEchoesValue(value: WebhookValue): Promise<void> {
 
 async function ingestManualEcho(
   organizationId: string,
+  brandId: string,
   echo: WebhookMessage
 ): Promise<void> {
   const db = getDb();
@@ -318,7 +353,11 @@ async function ingestManualEcho(
     waUserId: null,
     profileName: null,
   });
-  const conversation = await getOrCreateConversation(organizationId, contact.id);
+  const conversation = await getOrCreateConversation(
+    organizationId,
+    contact.id,
+    brandId
+  );
 
   const waTimestamp = toDate(echo.timestamp);
 
@@ -389,8 +428,149 @@ async function ingestManualEcho(
   });
 }
 
+/** 026 — Un mensaje del historial de la app, ya traducido por la coexistencia. */
+export type HistoryImportMessage = {
+  waMessageId: string;
+  direction: "in" | "out";
+  type: string;
+  text: string | null;
+  /** Unix en segundos, tal como lo manda Meta. */
+  timestamp: string;
+  status: "sent" | "delivered" | "read" | "failed";
+  media: MediaInput | null;
+};
+
+/**
+ * 026 — Importa los mensajes de UN chat del historial de la app WhatsApp
+ * Business (webhook `history`). Es pasado, no conversación en vivo: cada
+ * mensaje entra con su fecha original, deduplicado por `wa_message_id`, y SIN
+ * efectos: no se llama a `onLeadActivity`, ni a las reglas de entrada, ni al
+ * agente; no se tocan `unreadCount` ni `lastInboundAt` (la ventana de 24 h no
+ * se abre). Solo `lastMessageAt` avanza si el mensaje es más reciente.
+ */
+export async function importHistoryThread(input: {
+  organizationId: string;
+  brandId: string;
+  identity: ResolvedIdentity;
+  messages: HistoryImportMessage[];
+}): Promise<{ inserted: number; conversationId: string }> {
+  const db = getDb();
+  const { organizationId } = input;
+
+  const { contact } = await getOrCreateContactByIdentity(
+    organizationId,
+    input.identity
+  );
+  const conversation = await getOrCreateConversation(
+    organizationId,
+    contact.id,
+    input.brandId,
+    { channel: contact.channel }
+  );
+  if (input.messages.length === 0) {
+    return { inserted: 0, conversationId: conversation.id };
+  }
+
+  const byWaId = new Map(input.messages.map((m) => [m.waMessageId, m]));
+  let inserted = 0;
+  let newest: Date | null = null;
+  const rows = [...byWaId.values()];
+  // Lotes acotados: un chat de seis meses puede traer miles de mensajes.
+  for (let i = 0; i < rows.length; i += 500) {
+    const batch = rows.slice(i, i + 500);
+    const created = await db
+      .insert(schema.message)
+      .values(
+        batch.map((m) => ({
+          id: newId("message"),
+          organizationId,
+          conversationId: conversation.id,
+          waMessageId: m.waMessageId,
+          direction: m.direction,
+          type: m.type,
+          text: m.text,
+          status: m.status,
+          // En entrantes el origen no se usa; en salientes, la app del teléfono.
+          origin: "manual" as const,
+          waTimestamp: toDate(m.timestamp),
+          // La fecha de alta también es la original: la bandeja ordena por ella.
+          createdAt: toDate(m.timestamp),
+        }))
+      )
+      .onConflictDoNothing({ target: [schema.message.waMessageId] })
+      .returning();
+    inserted += created.length;
+    for (const message of created) {
+      const ts = message.waTimestamp ?? message.createdAt;
+      if (!newest || ts > newest) newest = ts;
+      const media = byWaId.get(message.waMessageId ?? "")?.media;
+      if (media) await attachMediaAsset(organizationId, message.id, media);
+    }
+  }
+
+  if (newest) {
+    await db
+      .update(schema.conversation)
+      .set({
+        lastMessageAt: sql`greatest(coalesce(${schema.conversation.lastMessageAt}, ${newest.toISOString()}::timestamp), ${newest.toISOString()}::timestamp)`,
+        updatedAt: new Date(),
+      })
+      .where(
+        scoped(
+          schema.conversation.organizationId,
+          organizationId,
+          eq(schema.conversation.id, conversation.id)
+        )
+      );
+    publish(organizationId, {
+      type: "conversation.updated",
+      data: { conversation: { id: conversation.id } },
+    });
+  }
+  return { inserted, conversationId: conversation.id };
+}
+
+/**
+ * 026 — Webhook `history` con el adjunto de un `media_placeholder` ya
+ * importado: se le cuelga el archivo al mensaje existente. Si el mensaje aún
+ * no existe, no hay a qué colgarlo y se ignora.
+ */
+export async function attachHistoryMedia(
+  organizationId: string,
+  msg: WebhookMessage
+): Promise<boolean> {
+  const media = mediaInputFrom(msg);
+  if (!media) return false;
+  const db = getDb();
+  const [existing] = await db
+    .select({ id: schema.message.id, mediaAssetId: schema.message.mediaAssetId })
+    .from(schema.message)
+    .where(
+      scoped(
+        schema.message.organizationId,
+        organizationId,
+        eq(schema.message.waMessageId, msg.id)
+      )
+    )
+    .limit(1);
+  if (!existing || existing.mediaAssetId) return false;
+  await db
+    .update(schema.message)
+    .set({ type: msg.type })
+    .where(
+      scoped(
+        schema.message.organizationId,
+        organizationId,
+        eq(schema.message.id, existing.id)
+      )
+    );
+  return Boolean(await attachMediaAsset(organizationId, existing.id, media));
+}
+
 export async function ingestInboundMessage(input: {
   organizationId: string;
+  /** 023: marca del número (o cuenta) por el que entró el mensaje. */
+  brandId: string;
   identity: ResolvedIdentity;
   waMessageId: string;
   type: string;
@@ -412,6 +592,7 @@ export async function ingestInboundMessage(input: {
   const conversation = await getOrCreateConversation(
     organizationId,
     contact.id,
+    input.brandId,
     { channel: contact.channel, threadRef: input.threadRef ?? null }
   );
 
@@ -464,7 +645,19 @@ export async function ingestInboundMessage(input: {
     })
     .where(eq(schema.conversation.id, conversation.id));
 
-  await onLeadActivity(organizationId, contact.id, waTimestamp);
+  // 10c — Cliente de la casa: la foto previa dice si el lead de esta marca
+  // nace ahora. Best-effort: jamás tumba la ingesta.
+  const house = await houseBeforeActivity(organizationId, contact.id).catch(() => null);
+  await onLeadActivity(organizationId, contact.id, input.brandId, waTimestamp);
+  if (house) {
+    await noteHouseArrival({
+      organizationId,
+      contactId: contact.id,
+      brandId: input.brandId,
+      conversationId: conversation.id,
+      before: house,
+    }).catch((err) => console.warn(`[casa] no pude anotar la llegada: ${err}`));
+  }
 
   publish(organizationId, {
     type: "message.new",
@@ -520,7 +713,14 @@ async function applyInboundRules(input: {
       languages: schema.agentProfile.languages,
     })
     .from(schema.agentProfile)
-    .where(eq(schema.agentProfile.organizationId, organizationId))
+    // 024: un perfil por marca; se toma el de la marca de la conversación.
+    .where(
+      scoped(
+        schema.agentProfile.organizationId,
+        organizationId,
+        eq(schema.agentProfile.brandId, conversation.brandId)
+      )
+    )
     .limit(1);
   const profile = profileRows[0];
   const guardMode = profile?.guardMode ?? "shadow";
@@ -569,9 +769,10 @@ async function applyInboundRules(input: {
     });
   const saySafely = async (key: "baja_confirmada" | "borrar_datos_recibido") => {
     try {
-      const branding = await getBranding(organizationId).catch(() => null);
+      const branding = await getBranding(organizationId, conversation.brandId).catch(() => null);
       const say = await loadSay({
         organizationId,
+        brandId: conversation.brandId,
         formality: profile?.formality ?? "usted",
         usedTexts: [],
         slots: { agente: profile?.name, negocio: branding?.name },

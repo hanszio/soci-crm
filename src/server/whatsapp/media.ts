@@ -4,8 +4,9 @@ import { eq } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { getEnv } from "@/lib/env";
 import { graphRequest, MetaApiError } from "@/lib/meta/client";
+import { scoped } from "@/lib/db/tenant";
 import {
-  getCredentialsByOrg,
+  getCredentialsByBrand,
   type Credentials,
 } from "@/server/whatsapp/credentials";
 
@@ -199,7 +200,25 @@ export async function ensureAssetAvailable(
   if (asset.fetchStatus === "available") return asset;
   if (!asset.waMediaId) return null; // location/contacts no tienen binario
 
-  const creds = await getCredentialsByOrg(organizationId);
+  // 023: el media id solo vale con el token de la cuenta que lo recibió, la
+  // de la marca de la conversación del mensaje que lo trae.
+  const [owner] = await db
+    .select({ brandId: schema.conversation.brandId })
+    .from(schema.message)
+    .innerJoin(
+      schema.conversation,
+      eq(schema.message.conversationId, schema.conversation.id)
+    )
+    .where(
+      scoped(
+        schema.message.organizationId,
+        organizationId,
+        eq(schema.message.mediaAssetId, assetId)
+      )
+    )
+    .limit(1);
+  if (!owner?.brandId) return null;
+  const creds = await getCredentialsByBrand(organizationId, owner.brandId);
   if (!creds) return null;
 
   try {

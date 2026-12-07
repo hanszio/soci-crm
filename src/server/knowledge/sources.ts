@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, inArray, lt, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
+import type { Audience } from "@/lib/db/schema";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
 import { embed } from "@/lib/ai";
+import { getDefaultBrand } from "@/server/brands";
 import { chunkText } from "@/server/knowledge/chunk";
 import { canonicalUrl, crawlSite, pageKey } from "@/server/knowledge/crawl";
 import { FetchPageError } from "@/server/knowledge/fetch";
@@ -21,6 +23,10 @@ import { normalize } from "@/server/knowledge/text";
  * Idempotencia (IV): la misma URL es siempre la misma fuente; reindexar un
  * texto que no cambió no reescribe nada; un fragmento idéntico a otro que ya
  * existe en la organización no se duplica.
+ *
+ * 023: cada documento es de una marca (`null` = compartido). La huella del
+ * fragmento lleva la marca cuando no es la de por defecto: el mismo texto en
+ * dos marcas no puede descartarse como repetido (la unicidad es por empresa).
  */
 export const KNOWLEDGE_LIMITS = {
   sources: 300,
@@ -148,9 +154,11 @@ async function indexDocument(
     return source.chunkCount;
   }
 
+  // La marca por defecto conserva la huella de siempre (filas ya guardadas).
+  const salt = source.brandId === (await getDefaultBrand(organizationId)).id ? "" : `${source.brandId ?? "shared"}\n`;
   const seen = new Set<string>();
   const chunks = chunkText(text)
-    .map((c) => ({ ...c, hash: sha(normalize(c.text).replace(/\s+/g, " ")) }))
+    .map((c) => ({ ...c, hash: sha(salt + normalize(c.text).replace(/\s+/g, " ")) }))
     .filter((c) => (seen.has(c.hash) ? false : (seen.add(c.hash), true)));
 
   const others = await db
@@ -176,6 +184,8 @@ async function indexDocument(
           chunks.slice(i, i + 100).map((c, j) => ({
             id: newId("knowledgeChunk"),
             organizationId,
+            // 023: el fragmento es de la marca de su documento (nulo = compartido).
+            brandId: source.brandId,
             sourceId,
             ordinal: i + j,
             heading: c.heading,
@@ -203,7 +213,7 @@ async function indexDocument(
     return count;
   });
 
-  invalidateIndex(organizationId);
+  invalidateIndex(organizationId, source.brandId);
   // Los vectores son un extra: se calculan aparte y su fallo no cambia nada.
   void embedSource(organizationId, sourceId);
   return inserted;
@@ -240,7 +250,7 @@ async function embedSource(organizationId: string, sourceId: string): Promise<vo
 
 export async function addTextSource(
   organizationId: string,
-  input: { title: string; text: string }
+  input: { title: string; text: string; brandId?: string | null; audience?: Audience }
 ): Promise<KnowledgeSource> {
   const text = input.text.trim();
   if (!text) throw new KnowledgeError("invalid", "El texto está vacío");
@@ -248,10 +258,13 @@ export async function addTextSource(
     throw new KnowledgeError("invalid", `El texto pasa de ${KNOWLEDGE_LIMITS.textChars.toLocaleString("es")} caracteres. Divídelo en varios documentos.`);
   }
   await assertRoomForSource(organizationId);
+  const brandId = await ownerBrand(organizationId, input.brandId);
   const id = newId("knowledgeSource");
   await getDb().insert(schema.knowledgeSource).values({
     id,
     organizationId,
+    brandId,
+    audience: input.audience ?? "ambos",
     kind: "text",
     title: input.title.trim().slice(0, KNOWLEDGE_LIMITS.titleChars) || "Documento",
     rawText: text,
@@ -265,12 +278,30 @@ export async function addTextSource(
   return (await getSource(organizationId, id))!;
 }
 
+/** 023 — `undefined` = la marca por defecto; `null` = compartido. */
+async function ownerBrand(organizationId: string, brandId: string | null | undefined): Promise<string | null> {
+  return brandId === undefined ? (await getDefaultBrand(organizationId)).id : brandId;
+}
+
+/**
+ * La URL es única por empresa: si ya es de otra marca no se reutiliza (se
+ * indexaría en la marca equivocada).
+ */
+function sameBrand(source: KnowledgeSource, brandId: string | null): KnowledgeSource {
+  if (source.brandId !== brandId) {
+    throw new KnowledgeError("invalid", "Esa dirección ya está cargada en otra marca. Bórrala allí para agregarla aquí.");
+  }
+  return source;
+}
+
 /** La fuente de esa URL en la organización: la que ya existe o una nueva en `pending`. */
 async function upsertUrlSource(
   organizationId: string,
   url: string,
   title: string,
-  siteUrl: string | null
+  siteUrl: string | null,
+  brandId: string | null,
+  audience: Audience = "ambos"
 ): Promise<KnowledgeSource> {
   const db = getDb();
   const existing = await db
@@ -278,30 +309,38 @@ async function upsertUrlSource(
     .from(schema.knowledgeSource)
     .where(scoped(schema.knowledgeSource.organizationId, organizationId, eq(schema.knowledgeSource.url, url)))
     .limit(1);
-  if (existing[0]) return existing[0];
+  if (existing[0]) return sameBrand(existing[0], brandId);
   await assertRoomForSource(organizationId);
   const id = newId("knowledgeSource");
   await db
     .insert(schema.knowledgeSource)
-    .values({ id, organizationId, kind: "url", title: title.slice(0, KNOWLEDGE_LIMITS.titleChars), url, siteUrl, status: "pending" })
+    .values({ id, organizationId, brandId, audience, kind: "url", title: title.slice(0, KNOWLEDGE_LIMITS.titleChars), url, siteUrl, status: "pending" })
     .onConflictDoNothing();
   const rows = await db
     .select()
     .from(schema.knowledgeSource)
     .where(scoped(schema.knowledgeSource.organizationId, organizationId, eq(schema.knowledgeSource.url, url)))
     .limit(1);
-  return rows[0]!;
+  return sameBrand(rows[0]!, brandId);
 }
 
 /** Preguntas frecuentes publicadas por el sitio → fichas, sin repetir preguntas. */
-export async function importFaqs(organizationId: string, faqs: Faq[]): Promise<number> {
+export async function importFaqs(organizationId: string, faqs: Faq[], brandId: string | null = null): Promise<number> {
   if (faqs.length === 0) return 0;
   const db = getDb();
   const key = (q: string) => normalize(q).replace(/[^a-z0-9ñ]+/g, " ").trim();
   const existing = await db
     .select({ question: schema.kbEntry.question })
     .from(schema.kbEntry)
-    .where(scoped(schema.kbEntry.organizationId, organizationId, eq(schema.kbEntry.kind, "qa")));
+    .where(
+      scoped(
+        schema.kbEntry.organizationId,
+        organizationId,
+        eq(schema.kbEntry.kind, "qa"),
+        // 023: la pregunta se repite si ya la ve la marca (suya o compartida).
+        brandId ? or(eq(schema.kbEntry.brandId, brandId), isNull(schema.kbEntry.brandId)) : undefined
+      )
+    );
   const known = new Set(existing.map((e) => key(e.question ?? "")));
   let added = 0;
   for (const faq of faqs) {
@@ -311,6 +350,7 @@ export async function importFaqs(organizationId: string, faqs: Faq[]): Promise<n
     await db.insert(schema.kbEntry).values({
       id: newId("kbEntry"),
       organizationId,
+      brandId,
       kind: "qa",
       question: faq.question.slice(0, 500),
       answer: faq.answer.slice(0, 4000),
@@ -346,7 +386,7 @@ async function runUrlIngest(
             await setStatus(organizationId, start.id, { url: page.url }).catch(() => undefined);
           }
         } else {
-          source = await upsertUrlSource(organizationId, page.url, page.title, opts.crawl ? start.url : null);
+          source = await upsertUrlSource(organizationId, page.url, page.title, opts.crawl ? start.url : null, start.brandId, start.audience);
         }
         await indexDocument(organizationId, source.id, { title: page.title, text: page.text });
       } catch (err) {
@@ -361,7 +401,7 @@ async function runUrlIngest(
       await setStatus(organizationId, start.id, { status: "error", error: "Esa página no tiene texto que se pueda leer." });
     }
     if (opts.importFaqs) {
-      const added = await importFaqs(organizationId, faqs);
+      const added = await importFaqs(organizationId, faqs, start.brandId);
       if (added) console.log(`[conocimiento] ${added} preguntas frecuentes del sitio entraron como fichas`);
     }
   } catch (err) {
@@ -375,7 +415,7 @@ async function runUrlIngest(
  */
 export async function addUrlSource(
   organizationId: string,
-  input: { url: string; crawl: boolean; importFaqs: boolean }
+  input: { url: string; crawl: boolean; importFaqs: boolean; brandId?: string | null; audience?: Audience }
 ): Promise<KnowledgeSource> {
   let url: string;
   try {
@@ -386,12 +426,29 @@ export async function addUrlSource(
   const jobKey = `${organizationId}|${pageKey(url)}`;
   if (jobs().has(jobKey)) throw new KnowledgeError("busy", "Ese sitio ya se está indexando");
 
-  const source = await upsertUrlSource(organizationId, url, new URL(url).hostname, input.crawl ? url : null);
+  const brandId = await ownerBrand(organizationId, input.brandId);
+  const source = await upsertUrlSource(organizationId, url, new URL(url).hostname, input.crawl ? url : null, brandId, input.audience);
   await setStatus(organizationId, source.id, { status: "pending", error: null, siteUrl: input.crawl ? url : source.siteUrl });
 
   const job = runUrlIngest(organizationId, source, input).finally(() => jobs().delete(jobKey));
   jobs().set(jobKey, job);
   return (await getSource(organizationId, source.id))!;
+}
+
+/** 025 — Cambia a quién sirve un documento (ventas, operaciones o ambos). */
+export async function setSourceAudience(
+  organizationId: string,
+  id: string,
+  audience: Audience
+): Promise<KnowledgeSource | null> {
+  const rows = await getDb()
+    .update(schema.knowledgeSource)
+    .set({ audience, updatedAt: new Date() })
+    .where(scoped(schema.knowledgeSource.organizationId, organizationId, eq(schema.knowledgeSource.id, id)))
+    .returning();
+  // El índice guarda la audiencia de cada documento: se rearma.
+  if (rows[0]) invalidateIndex(organizationId);
+  return rows[0] ?? null;
 }
 
 export async function reindexSource(organizationId: string, id: string): Promise<KnowledgeSource> {

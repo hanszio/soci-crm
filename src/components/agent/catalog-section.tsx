@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { withBrand } from "@/components/brand-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,6 +21,7 @@ import { Label } from "@/components/ui/label";
 
 type Item = {
   id: string;
+  brandId: string | null;
   title: string;
   description: string | null;
   price: string | null;
@@ -35,7 +37,8 @@ function kb(n: number): string {
   return n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.round(n / 1024)} KB`;
 }
 
-export function CatalogSection() {
+export function CatalogSection({ brandId }: { brandId: string | null }) {
+  const [shared, setShared] = useState(false);
   const [items, setItems] = useState<Item[] | null>(null);
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -44,16 +47,16 @@ export function CatalogSection() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function refresh() {
-    const res = await fetch("/api/catalog").catch(() => null);
+  const refresh = useCallback(async () => {
+    const res = await fetch(withBrand("/api/catalog", brandId)).catch(() => null);
     if (!res?.ok) return setItems([]);
     const data = (await res.json()) as { items: Item[] };
     setItems(data.items);
-  }
+  }, [brandId]);
 
   useEffect(() => {
     void refresh();
-  }, []);
+  }, [refresh]);
 
   async function upload() {
     if (!file || !title.trim()) return;
@@ -64,7 +67,10 @@ export function CatalogSection() {
     form.set("title", title.trim());
     form.set("description", description.trim());
     form.set("price", price.trim());
-    const res = await fetch("/api/catalog", { method: "POST", body: form }).catch(() => null);
+    const res = await fetch(withBrand("/api/catalog", brandId && shared ? "shared" : brandId), {
+      method: "POST",
+      body: form,
+    }).catch(() => null);
     setBusy(false);
     if (!res?.ok) {
       const data = (await res?.json().catch(() => null)) as { error?: { message?: string } } | null;
@@ -143,6 +149,12 @@ export function CatalogSection() {
             />
           </div>
         </div>
+        {brandId && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />
+            Este archivo vale para todas las marcas
+          </label>
+        )}
         <div className="flex items-center gap-3">
           <Button onClick={upload} disabled={busy || !file || !title.trim()}>
             {busy ? "Subiendo…" : "Subir al catálogo"}
@@ -176,6 +188,7 @@ export function CatalogSection() {
                     {it.hasText ? `${it.textChars} caracteres leídos` : "sin texto legible"}
                   </span>
                 )}
+                {brandId && it.brandId === null && <Badge variant="secondary">Todas las marcas</Badge>}
                 {!it.active && <Badge variant="secondary">Apagado</Badge>}
                 <span className="ml-auto flex gap-2">
                   <Button size="sm" variant="secondary" onClick={() => toggle(it)}>

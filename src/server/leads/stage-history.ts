@@ -2,8 +2,9 @@
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
-import type { LossReason, StageChangeSource } from "@/lib/types";
+import type { LossReason, StageChangeSource, StageKind } from "@/lib/types";
 import { reportStageChange } from "@/server/attribution/conversions";
+import { isBackwardServiceMove } from "@/server/leads/service-dates";
 
 /**
  * La ÚNICA puerta que escribe `lead.stage_id`.
@@ -58,7 +59,7 @@ export async function moveLeadToStage(input: MoveInput): Promise<MoveResult> {
   // 016: se anota aquí dentro y se reporta a Meta DESPUÉS del commit. Una
   // llamada de red dentro de la transacción la mantendría abierta mientras
   // Meta piensa, y una conversión jamás vale una transacción larga.
-  let toStageKind: "open" | "won" | "lost" | null = null;
+  let toStageKind: StageKind | null = null;
 
   const result = await db.transaction(async (tx) => {
     const leadRows = await tx
@@ -104,10 +105,19 @@ export async function moveLeadToStage(input: MoveInput): Promise<MoveResult> {
       return { ok: false as const, reason: "loss_reason_required" as const };
     }
 
+    // 025 — Una persona que devuelve la tarjeta desde «En curso» o «Finalizado»
+    // decide por encima del barrido: se anota en el mismo update para que el
+    // barrido no la vuelva a mover según las fechas.
+    const lockService =
+      changed &&
+      input.source === "dueno" &&
+      isBackwardServiceMove(current.stage?.kind, target.kind);
+
     const updated = await tx
       .update(schema.lead)
       .set({
         ...(input.extra ?? {}),
+        ...(lockService ? { serviceStageLocked: true } : {}),
         stageId: target.id,
         ...(input.position !== undefined ? { position: input.position } : {}),
         updatedAt: new Date(),

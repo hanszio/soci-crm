@@ -1,4 +1,8 @@
-import { apiError, withAuth } from "@/lib/api";
+import { eq } from "drizzle-orm";
+import { apiError, forbidUnless, withAuth } from "@/lib/api";
+import { resolveContentBrand } from "@/lib/auth/permissions";
+import { getDb, schema } from "@/lib/db";
+import { scoped } from "@/lib/db/tenant";
 import { createItem, listItems } from "@/server/catalog/items";
 import { MediaValidationError } from "@/server/whatsapp/media";
 
@@ -7,6 +11,8 @@ export const dynamic = "force-dynamic";
 function serialize(it: Awaited<ReturnType<typeof listItems>>[number]) {
   return {
     id: it.id,
+    /** 023: null = compartido por todas las marcas. */
+    brandId: it.brandId,
     title: it.title,
     description: it.description,
     price: it.price,
@@ -21,8 +27,20 @@ function serialize(it: Awaited<ReturnType<typeof listItems>>[number]) {
   };
 }
 
-export const GET = withAuth(async (session) => {
-  const items = await listItems(session.organizationId);
+/**
+ * 023 — `?brandId=<marca>`: lo de esa marca más lo compartido;
+ * `?brandId=shared`: solo lo compartido. Sin parámetro, la marca por defecto
+ * (o la única que el usuario ve).
+ */
+export const GET = withAuth(async (session, req: Request) => {
+  const brandId = await resolveContentBrand(
+    session,
+    new URL(req.url).searchParams.get("brandId"),
+    { fallback: true }
+  );
+  const items = (await listItems(session.organizationId)).filter(
+    (it) => it.brandId === null || it.brandId === brandId
+  );
   return Response.json({ items: items.map(serialize) });
 });
 
@@ -32,9 +50,13 @@ export const GET = withAuth(async (session) => {
  * los clientes.
  */
 export const POST = withAuth(async (session, req: Request) => {
-  if (session.role !== "owner" && session.role !== "admin") {
-    return apiError(403, "forbidden", "Solo el propietario o un admin editan el catálogo");
-  }
+  const denied = forbidUnless(session, "catalog.manage", "Solo el propietario o un admin editan el catálogo");
+  if (denied) return denied;
+  // 023: `?brandId=<marca>` o `shared`; con varias marcas es obligatorio.
+  const brandId = await resolveContentBrand(
+    session,
+    new URL(req.url).searchParams.get("brandId")
+  );
   const form = await req.formData().catch(() => null);
   if (!form) return apiError(400, "invalid", "Se esperaba multipart/form-data");
   const file = form.get("file");
@@ -45,7 +67,7 @@ export const POST = withAuth(async (session, req: Request) => {
   const price = String(form.get("price") ?? "").trim() || null;
 
   try {
-    const item = await createItem({
+    const created = await createItem({
       organizationId: session.organizationId,
       title: title.slice(0, 120),
       description: description?.slice(0, 500) ?? null,
@@ -56,7 +78,19 @@ export const POST = withAuth(async (session, req: Request) => {
         fileName: (file.name || "archivo").slice(0, 120),
       },
     });
-    return Response.json({ item: serialize(item) }, { status: 201 });
+    // El alta guarda el archivo sin marca; aquí se le pone la elegida.
+    const [item] = await getDb()
+      .update(schema.catalogItem)
+      .set({ brandId })
+      .where(
+        scoped(
+          schema.catalogItem.organizationId,
+          session.organizationId,
+          eq(schema.catalogItem.id, created.id)
+        )
+      )
+      .returning();
+    return Response.json({ item: serialize(item ?? created) }, { status: 201 });
   } catch (err) {
     if (err instanceof MediaValidationError) {
       return apiError(err.code === "too_large" ? 413 : 415, err.code, err.message);

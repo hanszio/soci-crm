@@ -22,6 +22,7 @@ import {
   MODALITY_ORDER,
   type Modality,
 } from "@/lib/agenda-modalities";
+import { BrandScope, withBrand } from "@/components/brand-picker";
 import { ConnectorCredentials } from "@/components/settings/connector-credentials";
 
 /**
@@ -31,7 +32,7 @@ import { ConnectorCredentials } from "@/components/settings/connector-credential
 
 type Interval = { start: string; end: string };
 type DayKey = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
-type WeeklyHours = Partial<Record<DayKey, Interval[]>>;
+export type WeeklyHours = Partial<Record<DayKey, Interval[]>>;
 
 type Settings = {
   weeklyHours: WeeklyHours;
@@ -59,6 +60,10 @@ const DAYS: { key: DayKey; label: string }[] = [
 const DEFAULT_INTERVAL: Interval = { start: "09:00", end: "18:00" };
 
 export function AgendaClient() {
+  return <BrandScope>{(brandId) => <AgendaForm brandId={brandId} />}</BrandScope>;
+}
+
+function AgendaForm({ brandId }: { brandId: string | null }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [slots, setSlots] = useState<{ label: string }[] | null>(null);
   const [saving, setSaving] = useState(false);
@@ -68,8 +73,8 @@ export function AgendaClient() {
   useEffect(() => {
     void (async () => {
       const [cfg, avail] = await Promise.all([
-        fetch("/api/calendar/settings").catch(() => null),
-        fetch("/api/calendar/availability").catch(() => null),
+        fetch(withBrand("/api/calendar/settings", brandId)).catch(() => null),
+        fetch(withBrand("/api/calendar/availability", brandId)).catch(() => null),
       ]);
       if (cfg?.ok) {
         const data = (await cfg.json()) as { settings: Settings };
@@ -82,10 +87,10 @@ export function AgendaClient() {
         setSlots([]);
       }
     })();
-  }, []);
+  }, [brandId]);
 
   async function refreshPreview() {
-    const res = await fetch("/api/calendar/availability").catch(() => null);
+    const res = await fetch(withBrand("/api/calendar/availability", brandId)).catch(() => null);
     if (!res?.ok) return setSlots([]);
     const data = (await res.json()) as { slots: { label: string }[] };
     setSlots(data.slots.slice(0, 5));
@@ -107,48 +112,12 @@ export function AgendaClient() {
     patch({ modalities: MODALITY_ORDER.filter((x) => next.includes(x)) });
   }
 
-  function toggleDay(day: DayKey) {
-    if (!settings) return;
-    const current = settings.weeklyHours[day];
-    const weeklyHours = { ...settings.weeklyHours };
-    if (current && current.length > 0) delete weeklyHours[day];
-    else weeklyHours[day] = [{ ...DEFAULT_INTERVAL }];
-    patch({ weeklyHours });
-  }
-
-  function setIntervalAt(day: DayKey, index: number, next: Partial<Interval>) {
-    if (!settings) return;
-    const intervals = [...(settings.weeklyHours[day] ?? [])];
-    const current = intervals[index];
-    if (!current) return;
-    intervals[index] = { ...current, ...next };
-    patch({ weeklyHours: { ...settings.weeklyHours, [day]: intervals } });
-  }
-
-  function addInterval(day: DayKey) {
-    if (!settings) return;
-    const intervals = [...(settings.weeklyHours[day] ?? [])];
-    intervals.push({ start: "16:00", end: "18:00" });
-    patch({ weeklyHours: { ...settings.weeklyHours, [day]: intervals } });
-  }
-
-  function removeInterval(day: DayKey, index: number) {
-    if (!settings) return;
-    const intervals = (settings.weeklyHours[day] ?? []).filter(
-      (_, i) => i !== index
-    );
-    const weeklyHours = { ...settings.weeklyHours };
-    if (intervals.length === 0) delete weeklyHours[day];
-    else weeklyHours[day] = intervals;
-    patch({ weeklyHours });
-  }
-
   async function save() {
     if (!settings) return;
     setSaving(true);
     setError(null);
     setSaved(false);
-    const res = await fetch("/api/calendar/settings", {
+    const res = await fetch(withBrand("/api/calendar/settings", brandId), {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -193,67 +162,10 @@ export function AgendaClient() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
-          {DAYS.map((day) => {
-            const intervals = settings.weeklyHours[day.key] ?? [];
-            const open = intervals.length > 0;
-            return (
-              <div key={day.key} className="flex items-start gap-3">
-                <button
-                  type="button"
-                  onClick={() => toggleDay(day.key)}
-                  className={cn(
-                    "mt-1 w-24 shrink-0 rounded-sm px-2 py-1 text-left text-sm font-medium transition-colors",
-                    open
-                      ? "bg-brand-tint text-brand-text"
-                      : "text-text-3 hover:bg-accent"
-                  )}
-                >
-                  {day.label}
-                </button>
-                <div className="flex-1 space-y-1.5">
-                  {!open && <span className="text-sm text-text-3">Cerrado</span>}
-                  {intervals.map((iv, i) => (
-                    <div key={i} className="flex items-center gap-2">
-                      <Input
-                        type="time"
-                        value={iv.start}
-                        onChange={(e) =>
-                          setIntervalAt(day.key, i, { start: e.target.value })
-                        }
-                        className="w-28"
-                      />
-                      <span className="text-text-3">a</span>
-                      <Input
-                        type="time"
-                        value={iv.end}
-                        onChange={(e) =>
-                          setIntervalAt(day.key, i, { end: e.target.value })
-                        }
-                        className="w-28"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => removeInterval(day.key, i)}
-                        className="text-sm text-text-3 hover:text-foreground"
-                        aria-label="Quitar franja"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                  {open && (
-                    <button
-                      type="button"
-                      onClick={() => addInterval(day.key)}
-                      className="text-xs text-brand-text hover:underline"
-                    >
-                      + otra franja
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
+          <WeeklyHoursEditor
+            value={settings.weeklyHours}
+            onChange={(weeklyHours) => patch({ weeklyHours })}
+          />
         </CardContent>
       </Card>
 
@@ -485,5 +397,106 @@ export function AgendaClient() {
         </CardContent>
       </Card>
     </div>
+  );
+}
+
+/** El control de franjas por día; lo usan la agenda y el horario de cada marca. */
+export function WeeklyHoursEditor({
+  value,
+  onChange,
+}: {
+  value: WeeklyHours;
+  onChange: (next: WeeklyHours) => void;
+}) {
+  function setDay(day: DayKey, intervals: Interval[]) {
+    const next = { ...value };
+    if (intervals.length === 0) delete next[day];
+    else next[day] = intervals;
+    onChange(next);
+  }
+
+  function toggleDay(day: DayKey) {
+    setDay(day, value[day]?.length ? [] : [{ ...DEFAULT_INTERVAL }]);
+  }
+
+  function setIntervalAt(day: DayKey, index: number, next: Partial<Interval>) {
+    setDay(
+      day,
+      (value[day] ?? []).map((iv, i) => (i === index ? { ...iv, ...next } : iv))
+    );
+  }
+
+  function addInterval(day: DayKey) {
+    setDay(day, [...(value[day] ?? []), { start: "16:00", end: "18:00" }]);
+  }
+
+  function removeInterval(day: DayKey, index: number) {
+    setDay(day, (value[day] ?? []).filter((_, i) => i !== index));
+  }
+
+  return (
+    <>
+          {DAYS.map((day) => {
+            const intervals = value[day.key] ?? [];
+            const open = intervals.length > 0;
+            return (
+              <div key={day.key} className="flex items-start gap-3">
+                <button
+                  type="button"
+                  onClick={() => toggleDay(day.key)}
+                  className={cn(
+                    "mt-1 w-24 shrink-0 rounded-sm px-2 py-1 text-left text-sm font-medium transition-colors",
+                    open
+                      ? "bg-brand-tint text-brand-text"
+                      : "text-text-3 hover:bg-accent"
+                  )}
+                >
+                  {day.label}
+                </button>
+                <div className="flex-1 space-y-1.5">
+                  {!open && <span className="text-sm text-text-3">Cerrado</span>}
+                  {intervals.map((iv, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <Input
+                        type="time"
+                        value={iv.start}
+                        onChange={(e) =>
+                          setIntervalAt(day.key, i, { start: e.target.value })
+                        }
+                        className="w-28"
+                      />
+                      <span className="text-text-3">a</span>
+                      <Input
+                        type="time"
+                        value={iv.end}
+                        onChange={(e) =>
+                          setIntervalAt(day.key, i, { end: e.target.value })
+                        }
+                        className="w-28"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => removeInterval(day.key, i)}
+                        className="text-sm text-text-3 hover:text-foreground"
+                        aria-label="Quitar franja"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                  {open && (
+                    <button
+                      type="button"
+                      onClick={() => addInterval(day.key)}
+                      className="text-xs text-brand-text hover:underline"
+                    >
+                      + otra franja
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+    </>
   );
 }

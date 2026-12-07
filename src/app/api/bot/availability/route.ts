@@ -8,6 +8,7 @@ import { computeAvailability } from "@/server/agenda/availability";
 import { getSettings } from "@/server/agenda/settings";
 import { daysWithAgenda, spreadByDay } from "@/server/agenda/spread";
 import { replaceOffers } from "@/server/agenda/offers";
+import { listBrands } from "@/server/brands";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +23,9 @@ export const dynamic = "force-dynamic";
  * El catálogo reservable (`limit`) es más ancho que el menú que el agente
  * enseña: guardar solo los tres que se muestran deja al agente sin nada
  * legítimo que aceptar cuando el cliente pide otro día.
+ *
+ * 023: los horarios son siempre los de la marca de la conversación.
+ * `brandSlug` es opcional; si no coincide con esa marca, 409 `brand_mismatch`.
  */
 
 const LIMITS = {
@@ -57,7 +61,10 @@ export async function GET(req: Request) {
 
   const db = getDb();
   const rows = await db
-    .select({ id: schema.conversation.id })
+    .select({
+      id: schema.conversation.id,
+      brandId: schema.conversation.brandId,
+    })
     .from(schema.conversation)
     .where(
       scoped(
@@ -69,13 +76,29 @@ export async function GET(req: Request) {
     .limit(1);
   if (!rows[0]) return apiError(404, "not_found", "Conversación no encontrada");
 
+  const slug = url.searchParams.get("brandSlug");
+  if (slug) {
+    const brand = (await listBrands(organizationId)).find((b) => b.slug === slug);
+    if (!brand) {
+      return apiError(404, "brand_not_found", "La marca no existe en esta empresa");
+    }
+    if (brand.id !== rows[0].brandId) {
+      return apiError(409, "brand_mismatch", "La conversación es de otra marca");
+    }
+  }
+
   const limit = clamp(url.searchParams.get("limit"), LIMITS.limit);
   const perDay = clamp(url.searchParams.get("perDay"), LIMITS.perDay);
   const days = clamp(url.searchParams.get("days"), LIMITS.days);
 
-  const settings = await getSettings(organizationId);
+  const { brandId } = rows[0];
+  const settings = await getSettings(organizationId, brandId);
   const now = new Date();
-  const all = await computeAvailability(organizationId, { settings, now });
+  const all = await computeAvailability(organizationId, {
+    brandId,
+    settings,
+    now,
+  });
   const slots = spreadByDay(all, {
     timezone: settings.timezone,
     limit,

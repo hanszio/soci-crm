@@ -27,6 +27,8 @@ export function AppShell({
   theme,
   commit,
   agenda = false,
+  pipeline = false,
+  operations = false,
   children,
 }: {
   branding: Branding;
@@ -37,6 +39,9 @@ export function AppShell({
   commit?: string;
   /** 015 — ¿esta instancia tiene agenda? Lo decide el servidor. */
   agenda?: boolean;
+  /** 023 — Secciones que el rol puede ver. */
+  pipeline?: boolean;
+  operations?: boolean;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -75,6 +80,8 @@ export function AppShell({
         role={role}
         theme={theme}
         agenda={agenda}
+        pipeline={pipeline}
+        operations={operations}
         open={navOpen}
         onClose={() => setNavOpen(false)}
       />

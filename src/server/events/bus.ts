@@ -6,8 +6,16 @@ import { EventEmitter } from "node:events";
  * así que un EventEmitter es suficiente (sin colas externas — Constitución II).
  */
 
+/**
+ * 023 — Los eventos que llevan conversación pueden llevar su `brandId`. Quien
+ * lo sabe al publicar lo pone; si falta, `/api/events` lo averigua antes de
+ * decidir si el suscriptor (limitado a ciertas marcas) lo puede ver.
+ */
 export type SseEvent =
-  | { type: "message.new"; data: { conversationId: string; message: unknown } }
+  | {
+      type: "message.new";
+      data: { conversationId: string; message: unknown; brandId?: string };
+    }
   | {
       type: "message.status";
       data: {
@@ -16,9 +24,18 @@ export type SseEvent =
         status: string;
         /** Motivo del fallo, presente solo cuando status = "failed". */
         error?: string | null;
+        brandId?: string;
       };
     }
-  | { type: "conversation.updated"; data: { conversation: unknown } }
+  | {
+      type: "conversation.updated";
+      data: { conversation: unknown; brandId?: string };
+    }
+  /** 025 — aviso interno del servicio (7, 3 o 1 día antes del inicio). */
+  | {
+      type: "operations.reminder";
+      data: { leadId: string; brandId: string; daysLeft: number };
+    }
   /** 015 — algo cambió en la agenda: la pantalla de Citas se refresca sola. */
   | { type: "booking.updated"; data: { bookingId: string } }
   | {
@@ -30,6 +47,35 @@ export type SseEvent =
         score?: number | null;
       };
     };
+
+/** Id de la conversación que lleva el evento, si lleva una. */
+export function eventConversationId(event: SseEvent): string | null {
+  switch (event.type) {
+    case "message.new":
+    case "message.status":
+      return event.data.conversationId;
+    case "conversation.updated": {
+      const c = event.data.conversation as { id?: unknown } | null;
+      return c && typeof c.id === "string" ? c.id : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** Marca declarada en el evento (sin averiguar nada). */
+export function eventBrandId(event: SseEvent): string | null {
+  switch (event.type) {
+    case "message.new":
+    case "message.status":
+    case "conversation.updated":
+      return event.data.brandId ?? null;
+    case "operations.reminder":
+      return event.data.brandId;
+    default:
+      return null;
+  }
+}
 
 const globalForBus = globalThis as unknown as { __voceroBus?: EventEmitter };
 

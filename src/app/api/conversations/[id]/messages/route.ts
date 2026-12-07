@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { apiError, parseBody, withAuth } from "@/lib/api";
+import { allowedBrandIds } from "@/lib/auth/permissions";
 import { getConversation, listMessages } from "@/server/inbox/queries";
 import { serializeMessage } from "@/server/inbox/ingest";
 import { SendError, sendStructured, sendText } from "@/server/inbox/send";
@@ -10,7 +11,7 @@ type Params = { params: Promise<{ id: string }> };
 
 export const GET = withAuth(async (session, req: Request, ctx: Params) => {
   const { id } = await ctx.params;
-  const row = await getConversation(session.organizationId, id);
+  const row = await getConversation(session.organizationId, id, allowedBrandIds(session));
   if (!row) return apiError(404, "not_found", "Conversación no encontrada");
 
   const url = new URL(req.url);
@@ -71,6 +72,12 @@ export const POST = withAuth(async (session, req: Request, ctx: Params) => {
   const { id } = await ctx.params;
   const body = await parseBody(req, sendSchema);
   if (!body.ok) return body.response;
+
+  // 023: no se escribe en una conversación de una marca ajena.
+  const allowed = allowedBrandIds(session);
+  if (allowed && !(await getConversation(session.organizationId, id, allowed))) {
+    return apiError(404, "not_found", "Conversación no encontrada");
+  }
 
   try {
     const data = body.data;

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { BellOff, Check, ChevronRight, Sparkles, UserRound } from "lucide-react";
 import type {
+  ContactHouseDto,
   ConversationDto,
   FichaDto,
   FichaValue,
@@ -14,6 +15,7 @@ import { ContactAvatar } from "@/components/avatar";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { FichaPanel } from "@/components/ficha-panel";
+import { HouseDeals } from "@/components/brand-chip";
 import { ContactDataSection } from "./contact-data-section";
 
 const HANDOFF_LABELS: Record<string, string> = {
@@ -55,6 +57,8 @@ export function ContactPanel({
   const [stages, setStages] = useState<StageDto[]>([]);
   const [currentStageId, setCurrentStageId] = useState<string | null>(null);
   const [leadId, setLeadId] = useState<string | null>(null);
+  // 10c: sus tratos en todas las marcas (cliente de la casa).
+  const [house, setHouse] = useState<ContactHouseDto | null>(null);
   // Estado global del agente: sin esto, el toggle "Respondiendo" mentiría
   // cuando el agente aún no se ha configurado/encendido.
   const [agentEnabled, setAgentEnabled] = useState(false);
@@ -66,6 +70,9 @@ export function ContactPanel({
   const [optOutError, setOptOutError] = useState<string | null>(null);
 
   const contactId = conversation.contact.id;
+  // 023: la etapa del panel es la del lead de la marca de ESTA conversación.
+  const brandId = conversation.brand.id;
+  const detailUrl = `/api/contacts/${contactId}?brandId=${encodeURIComponent(brandId)}`;
 
   const agentReady = aiConfigured && agentEnabled;
   // El control es la FUENTE DE VERDAD de la conversación: el agente in-process
@@ -76,7 +83,7 @@ export function ContactPanel({
   // Carga inicial (incluye notas): se re-ejecuta al cambiar de contacto.
   const refetch = useCallback(async () => {
     const [detail, stagesRes, agentRes] = await Promise.all([
-      fetch(`/api/contacts/${contactId}`).then((r) => (r.ok ? r.json() : null)),
+      fetch(detailUrl).then((r) => (r.ok ? r.json() : null)),
       fetch("/api/pipeline/stages").then((r) => (r.ok ? r.json() : null)),
       fetch("/api/agent/profile").then((r) => (r.ok ? r.json() : null)),
     ]).catch(() => [null, null, null]);
@@ -85,19 +92,20 @@ export function ContactPanel({
       setFicha(detail.contact?.ficha ?? {});
       setCurrentStageId(detail.stage?.id ?? null);
       setLeadId(detail.lead?.id ?? null);
+      setHouse(detail.house ?? null);
     }
     if (stagesRes) setStages(stagesRes.stages);
     setAgentEnabled(Boolean(agentRes?.profile?.enabled));
     setAiConfigured(Boolean(agentRes?.aiConfigured));
     setRole(typeof agentRes?.role === "string" ? agentRes.role : null);
     setNotesLoaded(true);
-  }, [contactId]);
+  }, [detailUrl]);
 
   // Refetch en vivo (etapa/lead + estado del agente) SIN tocar las notas, para
   // no pisar lo que el operador esté escribiendo. Lo dispara el SSE.
   const refreshLive = useCallback(async () => {
     const [detail, agentRes] = await Promise.all([
-      fetch(`/api/contacts/${contactId}`).then((r) => (r.ok ? r.json() : null)),
+      fetch(detailUrl).then((r) => (r.ok ? r.json() : null)),
       fetch("/api/agent/profile").then((r) => (r.ok ? r.json() : null)),
     ]).catch(() => [null, null]);
     if (detail) {
@@ -107,12 +115,13 @@ export function ContactPanel({
       setFicha(detail.contact?.ficha ?? {});
       setCurrentStageId(detail.stage?.id ?? null);
       setLeadId(detail.lead?.id ?? null);
+      setHouse(detail.house ?? null);
     }
     if (agentRes) {
       setAgentEnabled(Boolean(agentRes.profile?.enabled));
       setAiConfigured(Boolean(agentRes.aiConfigured));
     }
-  }, [contactId]);
+  }, [detailUrl]);
 
   useEffect(() => {
     setNotesLoaded(false);
@@ -383,6 +392,17 @@ export function ContactPanel({
                 );
               })}
             </ol>
+          </section>
+        )}
+
+        {/* 10c — Cliente de la casa: sus tratos en todas las marcas. */}
+        {house && house.deals.length > 1 && (
+          <section className="border-b p-4" data-testid="house-section">
+            <p className="kicker mb-1">Cliente de la casa</p>
+            <p className="mb-3 text-xs text-text-3">
+              Sus tratos en las marcas de la empresa.
+            </p>
+            <HouseDeals house={house} currentBrandId={brandId} />
           </section>
         )}
 

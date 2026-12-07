@@ -1,5 +1,6 @@
 import { computeAvailability } from "@/server/agenda/availability";
 import { getSettings } from "@/server/agenda/settings";
+import { brandOfConversation } from "@/server/brands";
 import { spreadByDay } from "@/server/agenda/spread";
 import { replaceOffers } from "@/server/agenda/offers";
 import { BookingError, createSessionBooking } from "@/server/agenda/service";
@@ -37,9 +38,11 @@ export async function offerSlots(input: {
   say?: Say;
 }): Promise<AgendaTurn> {
   const say = input.say ?? defaultSay();
-  const settings = await getSettings(input.organizationId);
+  const { brandId } = await brandOfConversation(input.conversationId);
+  const settings = await getSettings(input.organizationId, brandId);
   const now = new Date();
   const all = await computeAvailability(input.organizationId, {
+    brandId,
     settings,
     now,
   });

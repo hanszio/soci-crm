@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
+import { withBrand } from "@/components/brand-picker";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -25,9 +26,11 @@ const MODE_HELP: Record<GuardMode, string> = {
 
 /** 020 — Reglas deterministas del agente: modo, dominios propios y largo máximo. */
 export function GuardSection({
+  brandId,
   settings,
   onSaved,
 }: {
+  brandId: string | null;
   settings: GuardSettings;
   onSaved: () => void;
 }) {
@@ -78,7 +81,7 @@ export function GuardSection({
       return;
     }
     const list = pending && !domains.includes(pending) ? [...domains, pending] : domains;
-    const res = await fetch("/api/agent/profile", {
+    const res = await fetch(withBrand("/api/agent/profile", brandId), {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({

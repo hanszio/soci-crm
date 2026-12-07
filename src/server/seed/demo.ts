@@ -2,6 +2,7 @@ import { eq, inArray } from "drizzle-orm";
 import type { getDb } from "@/lib/db";
 import { schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
+import { ensureDefaultBrand } from "@/server/brands";
 
 /**
  * Negocio de demostración "Ferretería El Martillo" (FR-075).
@@ -179,6 +180,18 @@ export async function seedDemo(
   const fallbackStage = stages[0]?.id;
   if (!fallbackStage) throw new Error("La organización no tiene etapas");
 
+  // --- Marca por defecto (023): todo lo sembrado cuelga de ella ---
+  const [org] = await db
+    .select({ name: schema.organization.name })
+    .from(schema.organization)
+    .where(eq(schema.organization.id, organizationId))
+    .limit(1);
+  const { id: brandId } = await ensureDefaultBrand(
+    organizationId,
+    org?.name ?? "Mi negocio",
+    db
+  );
+
   // --- Contactos + conversaciones + mensajes + leads ---
   const now = Date.now();
   let position = 0;
@@ -205,6 +218,7 @@ export async function seedDemo(
     await db.insert(schema.conversation).values({
       id: conversationId,
       organizationId,
+      brandId,
       contactId,
       lastInboundAt: new Date(now - lastInbound * HOURS),
       lastMessageAt: new Date(now - lastMessage * HOURS),
@@ -232,6 +246,7 @@ export async function seedDemo(
     await db.insert(schema.lead).values({
       id: newId("lead"),
       organizationId,
+      brandId,
       contactId,
       stageId: stageByName.get(demo.stage) ?? fallbackStage,
       position: position++,
@@ -244,6 +259,7 @@ export async function seedDemo(
     await db.insert(schema.kbEntry).values({
       id: newId("kbEntry"),
       organizationId,
+      brandId,
       kind: entry.kind,
       question: entry.question ?? null,
       answer: entry.answer ?? null,
@@ -262,6 +278,7 @@ export async function seedDemo(
       escalationRules:
         "Escala a un humano si piden factura con datos fiscales complejos, si hay una queja de producto dañado o si lo piden explícitamente.",
       greeting: "¡Hola! Soy Martillito, el asistente de Ferretería El Martillo 🔨",
+      brandId,
       updatedAt: new Date(),
     })
     .where(eq(schema.agentProfile.organizationId, organizationId));
@@ -271,6 +288,7 @@ export async function seedDemo(
   await db.insert(schema.agentTestRun).values({
     id: runId,
     organizationId,
+    brandId,
     status: "done",
     score: 83,
     startedAt: new Date(now - 24 * HOURS),

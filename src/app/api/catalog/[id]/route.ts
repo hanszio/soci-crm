@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { apiError, parseBody, withAuth } from "@/lib/api";
+import { apiError, forbidUnless, parseBody, withAuth } from "@/lib/api";
 import { deleteItem, updateItem } from "@/server/catalog/items";
 
 export const dynamic = "force-dynamic";
@@ -14,9 +14,8 @@ const patchSchema = z.object({
 });
 
 export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
-  if (session.role !== "owner" && session.role !== "admin") {
-    return apiError(403, "forbidden", "Solo el propietario o un admin editan el catálogo");
-  }
+  const denied = forbidUnless(session, "catalog.manage", "Solo el propietario o un admin editan el catálogo");
+  if (denied) return denied;
   const { id } = await ctx.params;
   const body = await parseBody(req, patchSchema);
   if (!body.ok) return body.response;
@@ -26,9 +25,8 @@ export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
 });
 
 export const DELETE = withAuth(async (session, _req: Request, ctx: Params) => {
-  if (session.role !== "owner" && session.role !== "admin") {
-    return apiError(403, "forbidden", "Solo el propietario o un admin editan el catálogo");
-  }
+  const denied = forbidUnless(session, "catalog.manage", "Solo el propietario o un admin editan el catálogo");
+  if (denied) return denied;
   const { id } = await ctx.params;
   const ok = await deleteItem(session.organizationId, id);
   if (!ok) return apiError(404, "not_found", "Archivo no encontrado");

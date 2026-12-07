@@ -1,13 +1,21 @@
 import { count, eq, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
+import type { StageKind } from "@/lib/types";
+import { ensureDefaultBrand } from "@/server/brands";
 
-/** Etapas sembradas del pipeline (US2). */
-export const SEED_STAGES: { name: string; kind: "open" | "won" | "lost" }[] = [
+/**
+ * Etapas sembradas del pipeline (US2). 025: «En curso» y «Finalizado» van
+ * detrás de la etapa ganada; el barrido de operaciones mueve ahí los tratos
+ * vendidos según sus fechas de servicio.
+ */
+export const SEED_STAGES: { name: string; kind: StageKind }[] = [
   { name: "Nuevo", kind: "open" },
   { name: "En conversación", kind: "open" },
   { name: "Interesado", kind: "open" },
   { name: "Cliente", kind: "won" },
+  { name: "En curso", kind: "operation" },
+  { name: "Finalizado", kind: "closed" },
   { name: "Perdido", kind: "lost" },
 ];
 
@@ -31,9 +39,10 @@ export async function onUserCreated(userId: string, userName: string) {
     if ((orgs?.n ?? 0) > 0) return;
 
     const orgId = newId("organization");
+    const orgName = userName ? `Negocio de ${userName}` : "Mi negocio";
     await tx.insert(schema.organization).values({
       id: orgId,
-      name: userName ? `Negocio de ${userName}` : "Mi negocio",
+      name: orgName,
       slug: "principal",
     });
     await tx.insert(schema.member).values({
@@ -51,9 +60,11 @@ export async function onUserCreated(userId: string, userName: string) {
         kind: s.kind,
       }))
     );
+    const brand = await ensureDefaultBrand(orgId, orgName, tx);
     await tx.insert(schema.agentProfile).values({
       id: newId("agentProfile"),
       organizationId: orgId,
+      brandId: brand.id,
     });
   });
 }

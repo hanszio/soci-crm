@@ -1,7 +1,8 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, isNull, or } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
+import { getDefaultBrand } from "@/server/brands";
 import {
   defaultVariants,
   isReplyKey,
@@ -59,6 +60,8 @@ export function defaultSay(formality: Formality = "usted"): Say {
 /** Carga las variantes activas del negocio UNA vez por turno. */
 export async function loadSay(input: {
   organizationId: string;
+  /** 023: variantes de esta marca más las compartidas; sin ella, la de por defecto. */
+  brandId?: string;
   formality: Formality;
   usedTexts: string[];
   slots: Slots;
@@ -75,11 +78,17 @@ export async function loadSay(input: {
   }
   let rows: { key: string; text: string }[] = [];
   try {
+    const brandId = input.brandId ?? (await getDefaultBrand(input.organizationId)).id;
     rows = await getDb()
       .select({ key: schema.replyVariant.key, text: schema.replyVariant.text })
       .from(schema.replyVariant)
       .where(
-        scoped(schema.replyVariant.organizationId, input.organizationId, eq(schema.replyVariant.active, true))
+        scoped(
+          schema.replyVariant.organizationId,
+          input.organizationId,
+          eq(schema.replyVariant.active, true),
+          or(eq(schema.replyVariant.brandId, brandId), isNull(schema.replyVariant.brandId))
+        )
       );
   } catch (err) {
     // Sin banco propio el agente habla con las frases de fábrica.
@@ -124,9 +133,15 @@ export async function listVariants(organizationId: string): Promise<ReplyVariant
 export async function addVariants(
   organizationId: string,
   items: { key: string; text: string }[],
-  source: "owner" | "mined" | "ai"
+  source: "owner" | "mined" | "ai",
+  /** 023: `undefined` = la marca por defecto; `null` = compartida. */
+  brandId?: string | null
 ): Promise<{ added: number; skipped: number }> {
-  const existing = await listVariants(organizationId);
+  const brand = brandId === undefined ? (await getDefaultBrand(organizationId)).id : brandId;
+  // Repetida = ya la ve esa marca (suya o compartida); otra marca no cuenta.
+  const existing = (await listVariants(organizationId)).filter(
+    (v) => v.brandId === null || v.brandId === brand
+  );
   const seen = new Set(existing.map((v) => `${v.key}|${v.text.toLowerCase().trim()}`));
   const rows: (typeof schema.replyVariant.$inferInsert)[] = [];
   let skipped = 0;
@@ -138,7 +153,7 @@ export async function addVariants(
       continue;
     }
     seen.add(id);
-    rows.push({ id: newId("replyVariant"), organizationId, key: it.key, text, source });
+    rows.push({ id: newId("replyVariant"), organizationId, brandId: brand, key: it.key, text, source });
   }
   if (rows.length > 0) await getDb().insert(schema.replyVariant).values(rows);
   return { added: rows.length, skipped };

@@ -23,6 +23,7 @@ import {
 } from "@/server/agenda/connectors";
 import { ConnectorError } from "@/server/agenda/connectors/types";
 import { moveLeadToStage } from "@/server/leads/stage-history";
+import { getDefaultBrand } from "@/server/brands";
 import { publish } from "@/server/events/bus";
 import {
   MODALITY_META,
@@ -108,8 +109,6 @@ export async function createSessionBooking(input: {
   now?: Date;
 }): Promise<BookingResult> {
   const db = getDb();
-  const settings = await getSettings(input.organizationId);
-  const modality = resolveModality(input.modality, settings.modalities);
 
   if (Number.isNaN(Date.parse(input.startUtc))) {
     throw new BookingError("invalid", "Instante inválido");
@@ -118,11 +117,15 @@ export async function createSessionBooking(input: {
   // Contexto de la conversación: contacto y si es del Laboratorio.
   let isTest = false;
   let contactId = input.contactId ?? null;
+  // 023: la cita y su lead son de la marca de la conversación; sin
+  // conversación (alta del operador), de la marca por defecto.
+  let brandId: string | null = null;
   let contact: ContactInfo = { name: "", phone: null };
   if (input.conversationId) {
     const rows = await db
       .select({
         contactId: schema.conversation.contactId,
+        brandId: schema.conversation.brandId,
         isTest: schema.conversation.isTest,
       })
       .from(schema.conversation)
@@ -138,12 +141,17 @@ export async function createSessionBooking(input: {
     if (!conv) throw new BookingError("not_found", "Conversación no encontrada");
     isTest = conv.isTest;
     contactId = contactId ?? conv.contactId;
+    brandId = conv.brandId;
   }
+  const bookingBrandId =
+    brandId ?? (await getDefaultBrand(input.organizationId)).id;
 
   if (!contactId) {
     throw new BookingError("invalid", "La cita necesita un contacto");
   }
   contact = await getContactInfo(input.organizationId, contactId);
+  const settings = await getSettings(input.organizationId, bookingBrandId);
+  const modality = resolveModality(input.modality, settings.modalities);
 
   // REGLA 1: solo se reserva lo que se ofreció.
   if (input.requireOffer) {
@@ -165,6 +173,7 @@ export async function createSessionBooking(input: {
 
   // REGLA 2 (primera mitad): el hueco debe seguir libre AHORA.
   const slot = await findSlot(input.organizationId, input.startUtc, {
+    brandId: bookingBrandId,
     now: input.now,
     settings,
   });
@@ -173,6 +182,7 @@ export async function createSessionBooking(input: {
       "slot_taken",
       "Ese horario ya no está disponible",
       await refreshOffer(input.organizationId, input.conversationId, {
+        brandId: bookingBrandId,
         now: input.now,
       })
     );
@@ -185,7 +195,8 @@ export async function createSessionBooking(input: {
       scoped(
         schema.lead.organizationId,
         input.organizationId,
-        eq(schema.lead.contactId, contactId)
+        eq(schema.lead.contactId, contactId),
+        eq(schema.lead.brandId, bookingBrandId)
       )
     )
     .limit(1);
@@ -197,6 +208,7 @@ export async function createSessionBooking(input: {
       .values({
         id: newId("booking"),
         organizationId: input.organizationId,
+        brandId: bookingBrandId,
         kind: "session",
         source: input.source === "ai" ? "ai" : "manual",
         contactId,
@@ -222,6 +234,7 @@ export async function createSessionBooking(input: {
         "slot_taken",
         "Ese horario acaba de ocuparse",
         await refreshOffer(input.organizationId, input.conversationId, {
+          brandId: bookingBrandId,
           now: input.now,
         })
       );
@@ -243,6 +256,7 @@ export async function createSessionBooking(input: {
   await advanceLeadStage(
     input.organizationId,
     contactId,
+    bookingBrandId,
     input.source === "ai" ? "bot" : "dueno"
   ).catch((err) => {
     console.warn(`[agenda] avance de etapa falló: ${err}`);
@@ -268,17 +282,22 @@ export async function createBlock(input: {
   startUtc: string;
   durationMinutes: number;
   notes?: string | null;
+  /** 023: agenda que se bloquea; sin ella, la de la marca por defecto. */
+  brandId?: string;
 }): Promise<BookingRow> {
   if (Number.isNaN(Date.parse(input.startUtc))) {
     throw new BookingError("invalid", "Instante inválido");
   }
   const db = getDb();
+  const brandId =
+    input.brandId ?? (await getDefaultBrand(input.organizationId)).id;
   try {
     const inserted = await db
       .insert(schema.booking)
       .values({
         id: newId("booking"),
         organizationId: input.organizationId,
+        brandId,
         kind: "block",
         source: "manual",
         scheduledAt: new Date(input.startUtc),
@@ -312,9 +331,10 @@ export async function rescheduleBooking(input: {
     throw new BookingError("invalid", "La cita está cancelada");
   }
 
-  const settings = await getSettings(input.organizationId);
+  const settings = await getSettings(input.organizationId, booking.brandId);
   // excludeBookingId: la propia cita no debe bloquearse a sí misma.
   const slot = await findSlot(input.organizationId, input.startUtc, {
+    brandId: booking.brandId,
     excludeBookingId: booking.id,
     now: input.now,
     settings,
@@ -379,7 +399,10 @@ export async function rescheduleForConversation(input: {
   const now = input.now ?? new Date();
 
   const convRows = await db
-    .select({ contactId: schema.conversation.contactId })
+    .select({
+      contactId: schema.conversation.contactId,
+      brandId: schema.conversation.brandId,
+    })
     .from(schema.conversation)
     .where(
       scoped(
@@ -411,6 +434,8 @@ export async function rescheduleForConversation(input: {
         input.organizationId,
         and(
           eq(schema.booking.contactId, conv.contactId),
+          // 023: desde una conversación solo se mueve la cita de su marca.
+          eq(schema.booking.brandId, conv.brandId),
           eq(schema.booking.kind, "session"),
           eq(schema.booking.status, "agendada"),
           gte(schema.booking.scheduledAt, now)
@@ -449,7 +474,7 @@ export async function cancelBooking(input: {
     .set({ status: "cancelada", updatedAt: new Date() })
     .where(eq(schema.booking.id, booking.id));
 
-  const settings = await getSettings(input.organizationId);
+  const settings = await getSettings(input.organizationId, booking.brandId);
   await withConnector(booking, settings, async (conn, externalRef) => {
     await conn.deleteMeeting(externalRef);
   });
@@ -500,7 +525,7 @@ export async function retryMeetingLink(input: {
   if (!booking.linkPending) {
     throw new BookingError("invalid", "Esta cita no tiene un enlace pendiente");
   }
-  const settings = await getSettings(input.organizationId);
+  const settings = await getSettings(input.organizationId, booking.brandId);
   const contact = booking.contactId
     ? await getContactInfo(input.organizationId, booking.contactId)
     : { name: "", phone: null };
@@ -702,11 +727,11 @@ async function withConnector(
 async function refreshOffer(
   organizationId: string,
   conversationId: string | null | undefined,
-  opts: { now?: Date }
+  opts: { brandId: string; now?: Date }
 ): Promise<OfferedSlot[]> {
   let fresh: AvailableSlot[] = [];
   try {
-    fresh = (await computeAvailability(organizationId, { now: opts.now })).slice(
+    fresh = (await computeAvailability(organizationId, opts)).slice(
       0,
       FRESH_ALTERNATIVES
     );
@@ -777,6 +802,7 @@ async function getContactInfo(
 async function advanceLeadStage(
   organizationId: string,
   contactId: string,
+  brandId: string,
   source: "bot" | "dueno"
 ): Promise<void> {
   const db = getDb();
@@ -787,7 +813,8 @@ async function advanceLeadStage(
       scoped(
         schema.lead.organizationId,
         organizationId,
-        eq(schema.lead.contactId, contactId)
+        eq(schema.lead.contactId, contactId),
+        eq(schema.lead.brandId, brandId)
       )
     )
     .limit(1);
@@ -821,10 +848,14 @@ async function advanceLeadStage(
 /** Citas que ocupan agenda de verdad. */
 export const ACTIVE_STATUSES = ["agendada", "realizada"] as const;
 
-/** ¿Hay alguna cita activa para este contacto? Lo usa el agente. */
+/**
+ * ¿Hay alguna cita activa para este contacto? Lo usa el agente, que pasa su
+ * marca (023); sin ella cuenta la cita de cualquier marca.
+ */
 export async function hasActiveBooking(
   organizationId: string,
   contactId: string,
+  brandId?: string,
   now = new Date()
 ): Promise<boolean> {
   const db = getDb();
@@ -839,7 +870,8 @@ export async function hasActiveBooking(
           eq(schema.booking.contactId, contactId),
           eq(schema.booking.kind, "session"),
           inArray(schema.booking.status, [...ACTIVE_STATUSES]),
-          gte(schema.booking.scheduledAt, now)
+          gte(schema.booking.scheduledAt, now),
+          brandId ? eq(schema.booking.brandId, brandId) : undefined
         )
       )
     )

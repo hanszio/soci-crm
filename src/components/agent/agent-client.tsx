@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Plus, Sparkles, Trash2 } from "lucide-react";
+import { BrandScope, withBrand } from "@/components/brand-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,6 +36,8 @@ type Profile = {
 
 type KbEntry = {
   id: string;
+  /** 023: null = compartida por todas las marcas. */
+  brandId: string | null;
   kind: "qa" | "block";
   question: string | null;
   answer: string | null;
@@ -42,6 +45,10 @@ type KbEntry = {
 };
 
 export function AgentClient() {
+  return <BrandScope fill>{(brandId) => <AgentScreen brandId={brandId} />}</BrandScope>;
+}
+
+function AgentScreen({ brandId }: { brandId: string | null }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [aiConfigured, setAiConfigured] = useState(true);
   const [jevAvailable, setJevAvailable] = useState(false);
@@ -51,9 +58,9 @@ export function AgentClient() {
 
   const refetch = useCallback(async () => {
     const [p, kb, size] = await Promise.all([
-      fetch("/api/agent/profile").then((r) => (r.ok ? r.json() : null)),
-      fetch("/api/kb").then((r) => (r.ok ? r.json() : null)),
-      fetch("/api/kb/size").then((r) => (r.ok ? r.json() : null)),
+      fetch(withBrand("/api/agent/profile", brandId)).then((r) => (r.ok ? r.json() : null)),
+      fetch(withBrand("/api/kb", brandId)).then((r) => (r.ok ? r.json() : null)),
+      fetch(withBrand("/api/kb/size", brandId)).then((r) => (r.ok ? r.json() : null)),
     ]).catch(() => [null, null, null]);
     if (p) {
       setProfile(p.profile);
@@ -62,7 +69,7 @@ export function AgentClient() {
     }
     if (kb) setEntries(kb.entries);
     if (size) setKbSize(size);
-  }, []);
+  }, [brandId]);
 
   useEffect(() => {
     void refetch();
@@ -77,7 +84,7 @@ export function AgentClient() {
   }
 
   async function saveProfile(patch: Partial<Profile>) {
-    await fetch("/api/agent/profile", {
+    await fetch(withBrand("/api/agent/profile", brandId), {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(patch),
@@ -131,6 +138,7 @@ export function AgentClient() {
       <div className="grid gap-4 p-4 sm:gap-6 sm:p-6 lg:grid-cols-2">
         <ProfileSection profile={profile} jevAvailable={jevAvailable} onSave={saveProfile} />
         <GuardSection
+          brandId={brandId}
           settings={{
             guardMode: profile.guardMode,
             allowedDomains: profile.allowedDomains,
@@ -138,10 +146,10 @@ export function AgentClient() {
           }}
           onSaved={() => void refetch()}
         />
-        <KbSection entries={entries} kbSize={kbSize} onChanged={() => void refetch()} />
-        <KnowledgeSection onFaqsImported={refetch} />
-        <CatalogSection />
-        <RepliesSection />
+        <KbSection brandId={brandId} entries={entries} kbSize={kbSize} onChanged={() => void refetch()} />
+        <KnowledgeSection brandId={brandId} onFaqsImported={refetch} />
+        <CatalogSection brandId={brandId} />
+        <RepliesSection brandId={brandId} />
       </div>
     </div>
   );
@@ -345,10 +353,12 @@ function ProfileSection({
 }
 
 function KbSection({
+  brandId,
   entries,
   kbSize,
   onChanged,
 }: {
+  brandId: string | null;
   entries: KbEntry[];
   kbSize: { chars: number; warnAt: number; warning: boolean } | null;
   onChanged: () => void;
@@ -356,10 +366,12 @@ function KbSection({
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [block, setBlock] = useState("");
+  const [shared, setShared] = useState(false);
+  const target = brandId && shared ? "shared" : brandId;
 
   async function addQa() {
     if (!question.trim() || !answer.trim()) return;
-    await fetch("/api/kb", {
+    await fetch(withBrand("/api/kb", target), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ kind: "qa", question, answer }),
@@ -371,7 +383,7 @@ function KbSection({
 
   async function addBlock() {
     if (!block.trim()) return;
-    await fetch("/api/kb", {
+    await fetch(withBrand("/api/kb", target), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ kind: "block", content: block }),
@@ -410,6 +422,12 @@ function KbSection({
         )}
       </CardHeader>
       <CardContent className="space-y-4">
+        {brandId && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />
+            Lo que agregue vale para todas las marcas
+          </label>
+        )}
         <div className="space-y-2 rounded-md border p-3">
           <p className="text-sm font-medium">Nueva pregunta / respuesta</p>
           <Input
@@ -449,6 +467,9 @@ function KbSection({
           {entries.map((e) => (
             <li key={e.id} className="flex items-start gap-2 rounded-md border p-3">
               <div className="min-w-0 flex-1 text-sm">
+                {brandId && e.brandId === null && (
+                  <Badge variant="secondary" className="mb-1">Todas las marcas</Badge>
+                )}
                 {e.kind === "qa" ? (
                   <>
                     <p className="font-medium">{e.question}</p>

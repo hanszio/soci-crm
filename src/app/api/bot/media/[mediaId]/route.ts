@@ -1,6 +1,7 @@
 import { apiError } from "@/lib/api";
 import { requireBotKey, resolveInstanceOrg } from "@/server/bot/auth";
-import { getCredentialsByOrg } from "@/server/whatsapp/credentials";
+import { BrandError, getBrand, getDefaultBrand } from "@/server/brands";
+import { getCredentialsByBrand } from "@/server/whatsapp/credentials";
 import { downloadGraphMedia, MediaFetchError } from "@/server/whatsapp/media";
 
 export const dynamic = "force-dynamic";
@@ -14,6 +15,9 @@ const MAX_MEDIA_BYTES = 16 * 1024 * 1024;
  *
  * El token de WhatsApp NO sale del CRM: el bot pide aquí, jamás a Meta.
  * Flujo Graph delegado al helper compartido (008): src/server/whatsapp/media.
+ *
+ * 023: el media id solo vale con el token de la cuenta que lo recibió.
+ * `?brandId=` elige la marca; sin él, la marca por defecto.
  */
 export async function GET(
   req: Request,
@@ -26,7 +30,19 @@ export async function GET(
   if (!organizationId) {
     return apiError(409, "no_org", "La instancia aún no tiene organización");
   }
-  const creds = await getCredentialsByOrg(organizationId);
+  const brandParam = new URL(req.url).searchParams.get("brandId");
+  let brandId: string;
+  try {
+    brandId = brandParam
+      ? (await getBrand(organizationId, brandParam)).id
+      : (await getDefaultBrand(organizationId)).id;
+  } catch (err) {
+    if (err instanceof BrandError) {
+      return apiError(404, "brand_not_found", err.message);
+    }
+    throw err;
+  }
+  const creds = await getCredentialsByBrand(organizationId, brandId);
   if (!creds) {
     return apiError(409, "no_connection", "WhatsApp no está conectado");
   }

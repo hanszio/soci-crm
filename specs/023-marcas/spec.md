@@ -1,6 +1,6 @@
 # 023 — Marcas: varias agencias dentro de una empresa
 
-Estado: diseño aceptado por Hans (2026-12-07); plan de ejecución por aprobar. Nada implementado.
+Estado: implementado en local (rama `phase/2`, sin commit); sin desplegar a staging ni producción. Avance en [tasks.md](tasks.md).
 
 ## Problema
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { withBrand } from "@/components/brand-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -65,7 +66,13 @@ async function errorMessage(res: Response | null, fallback: string): Promise<str
   return data?.error?.message ?? fallback;
 }
 
-export function KnowledgeSection({ onFaqsImported }: { onFaqsImported?: () => void }) {
+export function KnowledgeSection({
+  brandId,
+  onFaqsImported,
+}: {
+  brandId: string | null;
+  onFaqsImported?: () => void;
+}) {
   const [sources, setSources] = useState<Source[] | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [mode, setMode] = useState<"url" | "text">("url");
@@ -82,12 +89,12 @@ export function KnowledgeSection({ onFaqsImported }: { onFaqsImported?: () => vo
   const wasWorking = useRef(false);
 
   const refresh = useCallback(async () => {
-    const res = await fetch("/api/knowledge/sources").catch(() => null);
+    const res = await fetch(withBrand("/api/knowledge/sources", brandId)).catch(() => null);
     if (!res?.ok) return setSources([]);
     const data = (await res.json()) as { sources: Source[]; stats: Stats };
     setSources(data.sources);
     setStats(data.stats);
-  }, []);
+  }, [brandId]);
 
   useEffect(() => {
     void refresh();
@@ -167,6 +174,7 @@ export function KnowledgeSection({ onFaqsImported }: { onFaqsImported?: () => vo
           agente busca aquí en cada mensaje y usa solo lo que responde la
           pregunta del cliente. Para datos cortos y exactos siguen sirviendo las
           fichas de arriba.
+          {brandId && " Los documentos que agregues aquí valen para todas las marcas."}
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">

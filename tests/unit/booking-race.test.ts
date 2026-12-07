@@ -74,6 +74,10 @@ vi.mock("@/server/agenda/connectors", () => ({
 
 vi.mock("@/server/leads/stage-history", () => ({ moveLeadToStage }));
 vi.mock("@/server/events/bus", () => ({ publish: () => {} }));
+// 023: la cita toma la marca de la conversación o, sin ella, la por defecto.
+vi.mock("@/server/brands", () => ({
+  getDefaultBrand: async () => ({ id: "br_default" }),
+}));
 
 /** Cola de resultados para cada `select(...).limit(n)` en orden de llamada. */
 const selectRows: unknown[][] = [];

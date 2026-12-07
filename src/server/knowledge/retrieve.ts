@@ -1,13 +1,15 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, isNull, or, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
+import type { Audience } from "@/lib/db/schema";
 import { embed } from "@/lib/ai";
+import { getDefaultBrand } from "@/server/brands";
 import { resolveCandidates, specKey } from "@/lib/ai/registry";
 import { Bm25Index } from "@/server/knowledge/bm25";
 import { contentWordCount, normalize, queryTerms, tokenize, type QueryTerm } from "@/server/knowledge/text";
 
 /**
- * 019 — Recuperación por turno. El índice de cada organización vive en
+ * 019 — Recuperación por turno. El índice de cada marca (023) vive en
  * memoria (BM25 + vectores si los hay) y se rearma cuando cambia la marca de
  * sus fragmentos en la base. Sin fuentes cargadas esto es una consulta de
  * conteo y nada más: el turno queda igual que antes de existir el módulo.
@@ -38,7 +40,7 @@ type OrgIndex = {
   stamp: string;
   bm25: Bm25Index;
   chunks: Map<string, IndexedChunk>;
-  sources: Map<string, { title: string; url: string | null }>;
+  sources: Map<string, { title: string; url: string | null; audience: Audience }>;
   hasEmbeddings: boolean;
 };
 
@@ -58,12 +60,25 @@ function cache(): Map<string, OrgIndex | null> {
   return globalForKnowledge.__knowledgeIndex;
 }
 
-/** Tras escribir fragmentos en este proceso: el próximo turno rearma el índice. */
-export function invalidateIndex(organizationId: string): void {
-  cache().delete(organizationId);
+/**
+ * Tras escribir fragmentos en este proceso: el próximo turno rearma el índice.
+ * Sin marca (o con fragmentos compartidos, `null`) caen todas las de la empresa.
+ */
+export function invalidateIndex(organizationId: string, brandId?: string | null): void {
+  if (brandId) {
+    cache().delete(`${organizationId}:${brandId}`);
+    return;
+  }
+  for (const key of [...cache().keys()]) {
+    if (key.startsWith(`${organizationId}:`)) cache().delete(key);
+  }
 }
 
-async function readStamp(organizationId: string): Promise<{ stamp: string; count: number }> {
+/** 023 — Lo de la marca más lo compartido (`brand_id` nulo). */
+const chunksOf = (brandId: string) =>
+  or(eq(schema.knowledgeChunk.brandId, brandId), isNull(schema.knowledgeChunk.brandId));
+
+async function readStamp(organizationId: string, brandId: string): Promise<{ stamp: string; count: number }> {
   const rows = await getDb()
     .select({
       count: sql<number>`count(*)::int`,
@@ -71,24 +86,31 @@ async function readStamp(organizationId: string): Promise<{ stamp: string; count
       embedded: sql<number>`count(${schema.knowledgeChunk.embedding})::int`,
     })
     .from(schema.knowledgeChunk)
-    .where(scoped(schema.knowledgeChunk.organizationId, organizationId));
+    .where(scoped(schema.knowledgeChunk.organizationId, organizationId, chunksOf(brandId)));
   const row = rows[0] ?? { count: 0, latest: null, embedded: 0 };
   return { stamp: `${row.count}|${row.latest ?? ""}|${row.embedded}`, count: row.count };
 }
 
-async function loadIndex(organizationId: string): Promise<OrgIndex | null> {
-  const { stamp, count } = await readStamp(organizationId);
-  const cached = cache().get(organizationId);
+async function loadIndex(organizationId: string, brandId?: string): Promise<OrgIndex | null> {
+  const brand = brandId ?? (await getDefaultBrand(organizationId)).id;
+  const key = `${organizationId}:${brand}`;
+  const { stamp, count } = await readStamp(organizationId, brand);
+  const cached = cache().get(key);
   if (cached && cached.stamp === stamp) return cached;
   if (count === 0) {
-    cache().set(organizationId, null);
+    cache().set(key, null);
     return null;
   }
 
   const db = getDb();
   const [sources, rows] = await Promise.all([
     db
-      .select({ id: schema.knowledgeSource.id, title: schema.knowledgeSource.title, url: schema.knowledgeSource.url })
+      .select({
+        id: schema.knowledgeSource.id,
+        title: schema.knowledgeSource.title,
+        url: schema.knowledgeSource.url,
+        audience: schema.knowledgeSource.audience,
+      })
       .from(schema.knowledgeSource)
       .where(scoped(schema.knowledgeSource.organizationId, organizationId)),
     db
@@ -101,9 +123,9 @@ async function loadIndex(organizationId: string): Promise<OrgIndex | null> {
         embedModel: schema.knowledgeChunk.embedModel,
       })
       .from(schema.knowledgeChunk)
-      .where(scoped(schema.knowledgeChunk.organizationId, organizationId)),
+      .where(scoped(schema.knowledgeChunk.organizationId, organizationId, chunksOf(brand))),
   ]);
-  const sourceMap = new Map(sources.map((s) => [s.id, { title: s.title, url: s.url }]));
+  const sourceMap = new Map(sources.map((s) => [s.id, { title: s.title, url: s.url, audience: s.audience }]));
   const chunks = new Map<string, IndexedChunk>();
   const docs = rows.map((row) => {
     const tokens = chunkTokens(sourceMap.get(row.sourceId)?.title ?? "", row.heading, row.text);
@@ -128,7 +150,7 @@ async function loadIndex(organizationId: string): Promise<OrgIndex | null> {
   };
   const store = cache();
   if (store.size >= MAX_CACHED_ORGS) store.delete(store.keys().next().value!);
-  store.set(organizationId, index);
+  store.set(key, index);
   return index;
 }
 
@@ -215,8 +237,8 @@ async function vectorRank(organizationId: string, index: OrgIndex, query: string
   return scored.sort((a, b) => b.score - a.score).slice(0, POOL).map((s) => s.id);
 }
 
-export async function hasKnowledge(organizationId: string): Promise<boolean> {
-  return (await loadIndex(organizationId)) !== null;
+export async function hasKnowledge(organizationId: string, brandId?: string): Promise<boolean> {
+  return (await loadIndex(organizationId, brandId)) !== null;
 }
 
 /**
@@ -226,11 +248,21 @@ export async function hasKnowledge(organizationId: string): Promise<boolean> {
 export async function retrieve(
   organizationId: string,
   query: string,
-  opts: { limit?: number; context?: string } = {}
+  opts: {
+    brandId?: string;
+    limit?: number;
+    context?: string;
+    /**
+     * 025 — Para quién es el turno: `ventas` (normal) u `operaciones` (servicio
+     * en curso). Pasan los documentos de esa audiencia y los de `ambos`. Sin
+     * él, todos.
+     */
+    audience?: Exclude<Audience, "ambos">;
+  } = {}
 ): Promise<Passage[]> {
   const limit = opts.limit ?? 6;
   try {
-    const index = await loadIndex(organizationId);
+    const index = await loadIndex(organizationId, opts.brandId);
     if (!index) return [];
     const terms = withContextTerms(queryTerms(query), opts.context ?? "");
     const [lexical, vectors] = await Promise.all([
@@ -240,7 +272,14 @@ export async function retrieve(
     const fused = vectors.length ? fuseRanks([lexical, vectors]) : lexical.map((id, i) => ({ id, score: 1 / (RRF_K + i + 1) }));
 
     const scoreById = new Map(fused.map((f) => [f.id, f.score]));
-    const ranked = fused.map((f) => index.chunks.get(f.id)).filter((c): c is IndexedChunk => Boolean(c));
+    const ranked = fused
+      .map((f) => index.chunks.get(f.id))
+      .filter((c): c is IndexedChunk => Boolean(c))
+      .filter((c) => {
+        if (!opts.audience) return true;
+        const audience = index.sources.get(c.sourceId)?.audience ?? "ambos";
+        return audience === "ambos" || audience === opts.audience;
+      });
     const out: Passage[] = dropNearDuplicates(ranked, limit).map((chunk) => {
       const source = index.sources.get(chunk.sourceId);
       return {
@@ -314,13 +353,14 @@ export function buildRetrievalQuery(lastInbound: string, history: { from: "clien
   return [previousIn, previousOut, lastInbound].filter(Boolean).join("\n").slice(-1200);
 }
 
-/** Todos los fragmentos de la organización, en orden de documento (para el juez del Laboratorio). */
-export async function allChunkTexts(organizationId: string, budgetChars: number): Promise<string> {
+/** Todos los fragmentos que ve la marca, en orden de documento (para el juez del Laboratorio). */
+export async function allChunkTexts(organizationId: string, budgetChars: number, brandId?: string): Promise<string> {
+  const brand = brandId ?? (await getDefaultBrand(organizationId)).id;
   const rows = await getDb()
     .select({ title: schema.knowledgeSource.title, text: schema.knowledgeChunk.text })
     .from(schema.knowledgeChunk)
     .innerJoin(schema.knowledgeSource, eq(schema.knowledgeSource.id, schema.knowledgeChunk.sourceId))
-    .where(scoped(schema.knowledgeChunk.organizationId, organizationId))
+    .where(scoped(schema.knowledgeChunk.organizationId, organizationId, chunksOf(brand)))
     .orderBy(schema.knowledgeSource.createdAt, schema.knowledgeChunk.ordinal);
   let out = "";
   for (const row of rows) {

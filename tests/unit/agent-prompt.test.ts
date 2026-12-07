@@ -19,7 +19,7 @@ const profile = {
   greeting: null,
   escalationMode: "cita" as const,
   delayMinSec: 10,
-  delayMaxSec: 300, jevMode: "off" as const, formality: "usted" as const, guardMode: "shadow" as const, allowedDomains: [] as string[], maxReplyChars: 900, languages: ["es"] as ("es" | "en" | "pt")[],
+  delayMaxSec: 300, jevMode: "off" as const, formality: "usted" as const, guardMode: "shadow" as const, allowedDomains: [] as string[], maxReplyChars: 900, languages: ["es"] as ("es" | "en" | "pt")[], brandId: "br_test",
   createdAt: new Date(),
   updatedAt: new Date(),
 };

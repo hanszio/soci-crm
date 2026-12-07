@@ -5,6 +5,12 @@ import { Search, Sparkles, UserRound, X } from "lucide-react";
 import type { ConversationDto } from "@/lib/types";
 import { CHANNEL_LABEL, type Channel } from "@/lib/channels";
 import { ChannelBadge } from "@/components/channel-badge";
+import { BrandChip, HouseBadge } from "@/components/brand-chip";
+import {
+  BrandFilter,
+  useBrandFilter,
+  type BrandDto,
+} from "@/components/brand-picker";
 import { matchesQuery } from "@/lib/search";
 import { cn } from "@/lib/utils";
 import { ContactAvatar } from "@/components/avatar";
@@ -62,6 +68,7 @@ function EmptyState({ onSeeded }: { onSeeded: () => void }) {
 export function ConversationList({
   conversations: conversationsProp,
   channels,
+  brands,
   selectedId,
   onSelect,
   onSeeded,
@@ -69,6 +76,8 @@ export function ConversationList({
   conversations: ConversationDto[] | null;
   /** Canales encendidos en esta instancia (ADR-001). */
   channels: readonly Channel[];
+  /** 023: marcas visibles; con una sola (o cargando) no se pinta nada. */
+  brands: BrandDto[] | null;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onSeeded: () => void;
@@ -92,7 +101,10 @@ export function ConversationList({
   }, []);
 
   const loading = conversationsProp === null;
-  const conversations = conversationsProp ?? [];
+  const all = conversationsProp ?? [];
+  const multiBrand = (brands?.length ?? 0) > 1;
+  const brandFilter = useBrandFilter(brands);
+  const conversations = all.filter((c) => brandFilter.visible(c.brand?.id));
   // Solo NOMBRE y TELÉFONO, como cualquier filtro de contactos. Antes también
   // miraba el preview, y como el agente nombra al dueño en sus propios
   // mensajes, buscar ese nombre devolvía media bandeja. Encima era una
@@ -204,6 +216,14 @@ export function ConversationList({
             </button>
           )}
         </div>
+        {multiBrand && brands && (
+          <BrandFilter
+            brands={brands}
+            selected={brandFilter.selected}
+            onToggle={brandFilter.toggle}
+            className="mt-2.5"
+          />
+        )}
       </header>
 
       <div className="flex items-center gap-1.5 border-b px-4 py-2.5">
@@ -265,7 +285,7 @@ export function ConversationList({
       <div className="flex-1 overflow-y-auto">
         {loading ? (
           <p className="p-6 text-center text-xs text-text-3">Cargando…</p>
-        ) : conversations.length === 0 ? (
+        ) : all.length === 0 ? (
           <EmptyState onSeeded={onSeeded} />
         ) : visible.length === 0 ? (
           <p className="p-6 text-center text-xs text-text-3">
@@ -332,6 +352,9 @@ export function ConversationList({
                         )}
                       </span>
                       <span className="mt-1.5 flex items-center gap-1.5">
+                        {multiBrand && (
+                          <BrandChip brand={c.brand} className="shrink-0" />
+                        )}
                         {c.stageName && (
                           <span className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-background px-2 py-0.5 text-[11px] font-medium text-text-2">
                             <span
@@ -343,6 +366,8 @@ export function ConversationList({
                             {c.stageName}
                           </span>
                         )}
+                        {/* 10c: tiene trato en otra marca de la empresa. */}
+                        <HouseBadge house={c.house} />
                         {c.handoffAt && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-warning-soft bg-warning-tint px-2 py-0.5 text-[11px] text-warning-text">
                             <UserRound className="h-3 w-3" strokeWidth={1.7} />

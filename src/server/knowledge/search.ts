@@ -23,8 +23,13 @@ export type SearchResult = {
  * parecido y, si hay Jev, el juicio de cada uno. La usan el panel ("probar
  * búsqueda") y el cerebro externo (`/api/bot/knowledge/search`).
  */
-export async function searchKnowledge(organizationId: string, query: string): Promise<SearchResult> {
-  const candidates = await retrieve(organizationId, query, { limit: MAX_GRADED });
+export async function searchKnowledge(
+  organizationId: string,
+  query: string,
+  /** 023: lo de esta marca más lo compartido; sin ella, la de por defecto. */
+  brandId?: string
+): Promise<SearchResult> {
+  const candidates = await retrieve(organizationId, query, { brandId, limit: MAX_GRADED });
   if (candidates.length === 0) return { judged: false, passages: [] };
   const graded = jevEnabled()
     ? await gradePassages({ organizationId, query, history: [], passages: candidates }).catch(() => [])
