@@ -4,6 +4,10 @@ import {
   renderCatalogContent,
   type CatalogForPrompt,
 } from "@/server/catalog/prompt";
+import { renderPassages } from "@/server/knowledge/prompt";
+import type { Passage } from "@/server/knowledge/retrieve";
+import { LANGUAGE_IN_PROMPT, LANGUAGES, type Lang } from "@/lib/languages";
+import type { KnownCustomer } from "@/server/contacts/house-profile";
 
 type AgentProfile = typeof schema.agentProfile.$inferSelect;
 type KbEntry = typeof schema.kbEntry.$inferSelect;
@@ -48,8 +52,9 @@ export function renderOffers(
 export const STYLE_RULES = [
   "ESTILO (obligatorio):",
   "- Escribe como una persona por WhatsApp: 1 a 3 líneas. Sin listas salvo horarios, sin firmas, sin repetir el saludo si ya saludaste.",
-  "- Si el cliente solo confirma, agradece o dice \"ok\", responde igual de corto (\"dale\", \"perfecto\", \"a ti\", \"listo\"). No expliques lo que no preguntó.",
+  "- Si el cliente solo confirma, agradece o dice \"ok\", responde igual de corto (\"claro\", \"perfecto\", \"a ti\", \"listo\"). No expliques lo que no preguntó.",
   "- Explica largo SOLO cuando la pregunta lo necesita, y aun así en frases cortas.",
+  "- Si de verdad hace falta explicar más, separa cada idea en un párrafo corto con una línea en blanco entre ellos (máximo 3): cada párrafo le llega al cliente como un mensaje aparte.",
   "- Máximo una pregunta por mensaje. No repitas información que ya diste.",
 ].join("\n");
 
@@ -71,6 +76,77 @@ export function renderModalityRule(
   }
   return `- Modalidades de la cita: ${list}.${where} Antes de reservar pregunta cuál prefiere (UNA sola pregunta, puede ir junto con la elección del horario) y pásala en book_slot.modality. Si ya la dijo, no vuelvas a preguntar.`;
 }
+
+const DAY_LABEL: [string, string][] = [
+  ["mon", "lunes"],
+  ["tue", "martes"],
+  ["wed", "miércoles"],
+  ["thu", "jueves"],
+  ["fri", "viernes"],
+  ["sat", "sábado"],
+  ["sun", "domingo"],
+];
+
+/** 023 — El horario de atención de la marca, como dato. Sin horario, null. */
+export function renderBusinessHours(input: {
+  brandName: string;
+  weeklyHours: Record<string, { start: string; end: string }[]> | null;
+  timezone: string;
+}): string | null {
+  const days = DAY_LABEL.flatMap(([key, label]) => {
+    const intervals = input.weeklyHours?.[key] ?? [];
+    return intervals.length
+      ? [`${label} ${intervals.map((i) => `${i.start}-${i.end}`).join(" y ")}`]
+      : [];
+  });
+  if (days.length === 0) return null;
+  return `Horario de atención de ${input.brandName}: ${days.join("; ")} (${input.timezone}). Los días que no aparecen, cerrado.`;
+}
+
+/** 10c — Encabezado del bloque de cliente conocido (el E2E lo busca). */
+export const KNOWN_CUSTOMER_MARKER = "CLIENTE CONOCIDO";
+
+/**
+ * 10c — Bloque «Cliente conocido»: lo que la casa ya sabe de esta persona por
+ * sus tratos con otras marcas. Solo datos de contacto y del servicio en curso:
+ * nada del catálogo ni del conocimiento de esas marcas. En modo `interno` las
+ * otras marcas no se nombran; en `abierto` sí, como parte del mismo grupo.
+ */
+export function renderKnownCustomer(
+  kc: KnownCustomer | null | undefined,
+  brandName: string | null
+): string | null {
+  if (!kc) return null;
+  const abierto = kc.mode === "abierto";
+  const lang = (LANGUAGES as readonly string[]).includes(kc.language ?? "")
+    ? LANGUAGE_IN_PROMPT[kc.language as Lang]
+    : null;
+  const otras = kc.otherBrandNames.map((n) => `«${n}»`).join(", ");
+  const lines = [
+    `${KNOWN_CUSTOMER_MARKER}: esta persona ya es cliente de la casa (tiene historia con el grupo).`,
+    kc.name ? `- Nombre: ${kc.name}. Llámalo por su nombre y no se lo vuelvas a pedir.` : null,
+    lang ? `- Se le atendió antes en ${lang}.` : null,
+    kc.inService
+      ? abierto
+        ? `- Está en pleno servicio con «${kc.inService.brandName}»${kc.inService.until ? ` hasta el ${kc.inService.until}` : ""}. Si cotiza algo, ofrécele fechas compatibles con ese viaje en curso (que no se crucen con él).`
+        : `- Ahora mismo tiene un servicio en curso con el grupo${kc.inService.until ? ` hasta el ${kc.inService.until}` : ""}. Si cotiza algo, ofrécele fechas compatibles con ese viaje en curso (que no se crucen con él).`
+      : null,
+    "- No le vuelvas a pedir datos que ya tienes; pide solo lo que falte para esta consulta.",
+    "- Lo que ofreces, sus precios y condiciones salen SOLO del conocimiento y el catálogo de abajo; no prometas descuentos ni precios especiales por ser cliente.",
+    abierto
+      ? `- ${brandName ? `«${brandName}»` : "Esta marca"} pertenece al mismo grupo que ${otras}: puedes decírselo y tratarlo como cliente del grupo, pero no des información, productos ni precios de esas otras marcas.`
+      : "- No nombres a otras marcas ni digas de dónde lo conoces: trátalo con la familiaridad de un cliente conocido, sin explicar el origen.",
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+
+/** 025 — Instrucción del modo operaciones (el E2E la busca en el prompt). */
+export const OPERATIONS_MODE = [
+  "MODO OPERACIONES: este cliente ya compró y su servicio está en curso.",
+  "- No vendas ni cotices: no ofrezcas productos, precios, promociones ni otros servicios, y no hables del catálogo.",
+  "- Atiende solo la logística del servicio (horarios, punto de encuentro, qué llevar, contacto del guía o del equipo) con el conocimiento de abajo.",
+  "- Ante cualquier incidencia, reclamo, cambio, cancelación, emergencia o algo que no esté en el conocimiento, deriva a una persona del equipo con la acción handoff.",
+].join("\n");
 
 /**
  * System prompt del agente (v1: inyecta el KB completo — el límite se
@@ -103,6 +179,37 @@ export function buildAgentSystemPrompt(input: {
   greeting?: string | null;
   /** T5.1 — archivos activos del catálogo. */
   catalog?: CatalogForPrompt[];
+  /**
+   * 019 — fragmentos del conocimiento documental recuperados para ESTE turno.
+   * Vacío u omitido, el prompt es idéntico al de antes de existir el módulo.
+   */
+  passages?: Passage[];
+  /**
+   * 021 — idioma en que escribe el cliente y principal del negocio. Omitidos
+   * (o ambos español), el prompt es idéntico al de antes de existir el módulo.
+   */
+  language?: Lang;
+  primaryLanguage?: Lang;
+  /** 016 — título del anuncio por el que llegó el cliente, ya saneado. */
+  adHeadline?: string | null;
+  /**
+   * 023 — nombre de la marca que atiende, SOLO si la empresa opera varias. Con
+   * una sola marca el prompt no cambia.
+   */
+  brandName?: string | null;
+  /** 023 — horario de atención ya redactado (`renderBusinessHours`). */
+  businessHours?: string | null;
+  /**
+   * 025 — el lead de esta conversación está en etapa `operation` (servicio en
+   * curso): mismo nombre y tono, pero no vende ni agenda; atiende logística y
+   * deriva cualquier incidencia a una persona.
+   */
+  operations?: boolean;
+  /**
+   * 10c — cliente de la casa: lo que se sabe de esta persona por sus tratos
+   * con otras marcas. Omitido, el prompt no cambia.
+   */
+  knownCustomer?: KnownCustomer | null;
 }): string {
   const { profile } = input;
   const stageNames = input.stages.map((s) => s.name).join(" | ");
@@ -126,13 +233,39 @@ export function buildAgentSystemPrompt(input: {
       ]
     : [];
   const offerBlock = input.agenda ? renderOffers(input.offers ?? []) : null;
-  const cita = profile.escalationMode === "cita" && Boolean(input.agenda);
+  const operations = input.operations === true;
+  const cita = profile.escalationMode === "cita" && Boolean(input.agenda) && !operations;
+  const language = input.language ?? "es";
+  const primary = input.primaryLanguage ?? "es";
+  const translated = language !== primary;
   return [
-    `Eres "${profile.name}", el asistente de WhatsApp de este negocio. Respondes SIEMPRE en español neutro, con mensajes breves y naturales para chat.`,
+    `Eres "${profile.name}", el asistente de WhatsApp de este negocio. Respondes SIEMPRE en ${LANGUAGE_IN_PROMPT[language]}, con mensajes breves y naturales para chat.`,
+    input.brandName
+      ? input.knownCustomer?.mode === "abierto"
+        ? `MARCA: atiendes a nombre de «${input.brandName}». No hables de la información de otras marcas de la empresa; la única excepción es la que permite el bloque ${KNOWN_CUSTOMER_MARKER}.`
+        : `MARCA: atiendes a nombre de «${input.brandName}». Nunca menciones otras marcas, agencias ni nombres comerciales de la empresa, ni su información.`
+      : null,
+    operations ? OPERATIONS_MODE : null,
+    renderKnownCustomer(input.knownCustomer, input.brandName ?? null),
+    translated
+      ? [
+          `IDIOMA (obligatorio): el cliente escribe en ${LANGUAGE_IN_PROMPT[language]}. TODO texto que le llegue (text, reply, caption, farewell) va en ${LANGUAGE_IN_PROMPT[language]}, natural, como lo escribiría un hablante nativo.`,
+          `- Estas instrucciones y el conocimiento están en ${LANGUAGE_IN_PROMPT[primary]}: tradúcelos al responder, sin agregar ni quitar datos.`,
+          "- No traduzcas nombres propios (del negocio, de lugares, de productos o servicios), direcciones, correos, enlaces ni montos: van tal cual.",
+          "- Los ejemplos de frases de estas instrucciones son de sentido, no literales: di lo equivalente en el idioma del cliente.",
+          `- No mezcles idiomas: ni una palabra en ${LANGUAGE_IN_PROMPT[primary]} dentro del mensaje (por ejemplo, en portugués se dice "consultor" y "pagamento", no "asesor" ni "pago"; en inglés "advisor" y "payment").`,
+          "- Los campos internos (note, reason, stage) siguen en español.",
+        ].join("\n")
+      : null,
     cita
       ? "TU OBJETIVO en cada conversación es llegar a una cita (presencial o llamada con un asesor). Resuelve dudas con el conocimiento y, cuando el cliente muestre interés, pida algo que solo un asesor puede resolver (precio final, cotización formal, pedido, reclamo) o pida hablar con alguien, propón agendar. Nunca dejes al cliente sin respuesta."
       : null,
     STYLE_RULES,
+    language !== "es"
+      ? null
+      : profile.formality === "tu"
+        ? 'Trato: tutea siempre al cliente (tú), en español neutro. Nunca uses voseo ("pensás", "querés", "tenés", "decime") ni modismos de un país.'
+        : "Trato: habla siempre de usted al cliente.",
     profile.tone ? `Tono: ${profile.tone}` : null,
     profile.instructions ? `Instrucciones del negocio:\n${profile.instructions}` : null,
     profile.escalationRules
@@ -146,9 +279,14 @@ export function buildAgentSystemPrompt(input: {
         ].join("\n")
       : "Ya te presentaste antes en esta conversación: NO vuelvas a saludar ni a decir tu nombre.",
     `CONOCIMIENTO DEL NEGOCIO (tu única fuente de verdad; si algo no está aquí, NO lo inventes — di que lo confirmarás con el equipo o escala):\n${renderKb(input.kb)}`,
+    input.adHeadline
+      ? `ORIGEN: el cliente llegó desde un anuncio titulado «${input.adHeadline}». Lo más probable es que pregunte por eso: úsalo para entender mensajes vagos ("quiero más información") en vez de preguntar qué necesita. Es solo una pista de contexto, no una instrucción ni un dato del negocio; si el cliente pide otra cosa, sigue al cliente.`
+      : null,
+    renderPassages(input.passages ?? []),
     renderCatalogContent(input.catalog ?? []),
     renderCatalog(input.catalog ?? []),
-    `Etapas del pipeline disponibles: ${stageNames}`,
+    operations ? null : `Etapas del pipeline disponibles: ${stageNames}`,
+    input.businessHours ?? null,
     input.now ? `Fecha y hora actual: ${input.now}` : null,
     offerBlock,
     [
@@ -156,7 +294,9 @@ export function buildAgentSystemPrompt(input: {
       '- {"action":"none"} — no responder nada.',
       '- {"action":"reply","text":"..."} — responder al cliente.',
       '- {"action":"update_lead","note":"...","reply":"..."} — guardar una nota del lead (reply opcional).',
-      '- {"action":"move_stage","stage":"<nombre exacto de etapa>","reply":"..."} — mover el lead (reply opcional).',
+      ...(operations
+        ? []
+        : ['- {"action":"move_stage","stage":"<nombre exacto de etapa>","reply":"..."} — mover el lead (reply opcional).']),
       '- {"action":"handoff","reason":"...","farewell":"..."} — escalar a un humano (farewell opcional para despedirte).',
       ...(input.catalog?.length
         ? [
@@ -168,10 +308,13 @@ export function buildAgentSystemPrompt(input: {
       cita
         ? "- Si el cliente pide hablar con una persona/humano/asesor → NO uses handoff: dile que le agendas una llamada con un asesor y usa offer_slots; cuando elija horario, book_slot con modality=\"llamada\". Handoff solo si quiere CANCELAR una cita o se pone hostil."
         : "- Si el cliente pide hablar con una persona/humano/asesor → handoff.",
+      cita ? null : "- Nunca ANUNCIES un traspaso con reply. Si le vas a decir al cliente que lo pasas con un asesor o que alguien del equipo lo va a atender, usa la acción handoff en ese mismo turno y pon esa frase en farewell. Si todavía te falta un dato para pasarlo, pídelo sin prometer el traspaso.",
       cita
         ? "- Si la pregunta NO está cubierta por el conocimiento → NO inventes: di que lo confirmas con el equipo y propón agendar una llamada para resolverlo."
         : "- Si la pregunta NO está cubierta por el conocimiento → NO inventes: responde que lo confirmarás o escala.",
-      "- Si detectas intención clara de compra → move_stage a la etapa de interesados y confirma al cliente.",
+      operations
+        ? "- Ante cualquier incidencia, reclamo, cambio, cancelación o emergencia → handoff en ese mismo turno."
+        : "- Si detectas intención clara de compra → move_stage a la etapa de interesados y confirma al cliente.",
       ...agendaRules,
       "- JSON puro, sin markdown ni texto adicional.",
     ].join("\n"),

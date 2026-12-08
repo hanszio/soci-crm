@@ -15,6 +15,21 @@ describe("classifyIntent", () => {
     expect(classifyIntent("¿Cuánto cuesta el millar?")).toBe("question");
     expect(classifyIntent("Tarjetas")).toBe("other");
   });
+
+  it("también en inglés y portugués (021)", () => {
+    expect(classifyIntent("Hi!")).toBe("greeting");
+    expect(classifyIntent("Olá")).toBe("greeting");
+    expect(classifyIntent("Bom dia")).toBe("greeting");
+    expect(classifyIntent("thanks")).toBe("ack");
+    expect(classifyIntent("Obrigada!")).toBe("ack");
+    expect(classifyIntent("👍")).toBe("ack");
+    expect(classifyIntent("Can you call me tomorrow?")).toBe("booking");
+    expect(classifyIntent("Pode ser amanhã às 10")).toBe("booking");
+    expect(classifyIntent("How hard is the trek?")).toBe("question");
+    // Una palabra que empieza como una confirmación no lo es.
+    expect(classifyIntent("nothing yet")).toBe("other");
+    expect(classifyIntent("simples")).toBe("other");
+  });
 });
 
 describe("computeDelaySec", () => {

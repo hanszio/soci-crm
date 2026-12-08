@@ -60,6 +60,12 @@ const envSchema = z.object({
   // conversacion, no se le reporta nada a Meta y la superficie da 404.
   // Ej.: ATRIBUCION=on
   ATRIBUCION: z.string().optional(),
+  // 026: alta con Embedded Signup de un número que ya usa la app WhatsApp
+  // Business. Apagada por defecto: sin ella la ruta responde 404 y la pantalla
+  // no cambia. Necesita además META_APP_SECRET. Ej.: WA_EMBEDDED_SIGNUP=on
+  WA_EMBEDDED_SIGNUP: z.string().optional(),
+  META_APP_ID: z.string().optional(),
+  META_ES_CONFIG_ID: z.string().optional(),
   // 015: bases de los conectores. Solo se sobreescriben para apuntar a los
   // mocks en el self-test; en producción se usan las reales.
   ZOOM_BASE_URL: z.string().url().default("https://api.zoom.us/v2"),
@@ -74,7 +80,20 @@ const envSchema = z.object({
   // T1.2: `human` = retraso natural antes de contestar (lo configura cada
   // negocio en Ajustes → Agente); `instant` = sin retraso (tests, mocks).
   AGENT_DELAY_MODE: z.enum(["human", "instant"]).default("human"),
+  // 022: una respuesta larga sale en 1 a 3 mensajes con pausa entre ellos.
+  // Solo actúa con AGENT_DELAY_MODE=human; `off` la envía siempre entera.
+  AGENT_BUBBLES: z.enum(["on", "off"]).default("on"),
   AGENT_JOB_POLL_MS: z.coerce.number().int().min(250).default(2000),
+  // 018 — Jev (TypeSafe): decisor rápido del turno. Conector opcional: sin la
+  // bandera o sin clave no existe. Cada negocio elige off | shadow | on.
+  JEV: z.string().optional(),
+  TYPESAFE_API_KEY: z.string().optional(),
+  TYPESAFE_BASE_URL: z.string().url().optional(),
+  TYPESAFE_MODEL: z.string().optional(),
+  // 019 — Conocimiento documental: deja que el CRM lea direcciones de la red
+  // interna (un sitio en localhost). Solo para desarrollo: sin ella, la guarda
+  // SSRF rechaza todo lo que no sea un sitio público.
+  KNOWLEDGE_ALLOW_PRIVATE_URLS: z.string().optional(),
   WA_MOCK_ENABLED: z.string().optional(),
   // API key de un cerebro externo que conduzca la conversación por /api/bot/*.
   // Sin ella, toda esa superficie responde 401.
@@ -124,6 +143,28 @@ function stripEmpty(env: NodeJS.ProcessEnv): Record<string, string> {
     if (v !== undefined && v !== "") out[k] = v;
   }
   return out;
+}
+
+/**
+ * 026 — Embedded Signup (coexistencia). null = no existe en esta instancia:
+ * bandera apagada o faltan variables (un marcador `REEMPLAZA_` no cuenta).
+ * Lee `process.env` directo, como las demás banderas (`agendaEnabled`).
+ */
+export function embeddedSignupConfig(): {
+  appId: string;
+  configId: string;
+  appSecret: string;
+} | null {
+  const flag = (process.env.WA_EMBEDDED_SIGNUP ?? "").trim().toLowerCase();
+  if (!["on", "1", "true", "si", "sí", "yes"].includes(flag)) return null;
+  const value = (k: string) => {
+    const v = (process.env[k] ?? "").trim();
+    return v.startsWith("REEMPLAZA_") ? "" : v;
+  };
+  const appId = value("META_APP_ID");
+  const configId = value("META_ES_CONFIG_ID");
+  const appSecret = value("META_APP_SECRET");
+  return appId && configId && appSecret ? { appId, configId, appSecret } : null;
 }
 
 /** true si el entorno de pruebas interno (mocks) está habilitado y NO es producción. */

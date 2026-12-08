@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
   CalendarDays,
+  ClipboardList,
   FlaskConical,
   Inbox,
   Kanban,
@@ -58,6 +59,13 @@ function navItemClass(active: boolean) {
   );
 }
 
+/** 025 — La cola de quien atiende el servicio ya vendido. */
+const OPERATIONS_ITEM: NavItem = {
+  href: "/operations",
+  label: "Operaciones",
+  icon: ClipboardList,
+};
+
 export function AppNav({
   branding,
   userName,
@@ -65,6 +73,8 @@ export function AppNav({
   theme,
   commit,
   agenda = false,
+  pipeline = false,
+  operations = false,
   open = false,
   onClose,
 }: {
@@ -83,6 +93,9 @@ export function AppNav({
    * todavía debe ver la entrada igual.
    */
   agenda?: boolean;
+  /** 023 — Qué ve el rol: lo decide el servidor con la tabla de permisos. */
+  pipeline?: boolean;
+  operations?: boolean;
   /** Solo aplica por debajo de `lg`: en escritorio el lateral es fijo. */
   open?: boolean;
   onClose?: () => void;
@@ -111,11 +124,14 @@ export function AppNav({
 
   const sha = commit || BUILD_COMMIT;
   const settingsActive = pathname.startsWith("/settings");
-  // Citas va después de Pipeline: es el paso siguiente de un trato, no una
-  // sección aparte.
-  const items = agenda
-    ? [...NAV.slice(0, 2), AGENDA_ITEM, ...NAV.slice(2)]
-    : NAV;
+  // Operaciones y Citas van después de Pipeline: son el paso siguiente de un
+  // trato, no secciones aparte.
+  const items = [
+    ...NAV.slice(0, 2),
+    ...(operations ? [OPERATIONS_ITEM] : []),
+    ...(agenda ? [AGENDA_ITEM] : []),
+    ...NAV.slice(2),
+  ].filter((item) => pipeline || item.href !== "/pipeline");
 
   return (
     <aside

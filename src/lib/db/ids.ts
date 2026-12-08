@@ -36,6 +36,17 @@ const prefixes = {
   agentJob: "ajb",
   // T5.1 — catálogo del agente
   catalogItem: "cat",
+  // 018 — Jev y banco de respuestas
+  replyVariant: "rv",
+  turnDecision: "td",
+  // 019 — conocimiento documental
+  knowledgeSource: "ks",
+  knowledgeChunk: "kc",
+  // 020 — reglas deterministas
+  guardEvent: "ge",
+  // 023 — marcas
+  brand: "br",
+  memberBrand: "mb",
 } as const;
 
 export type IdKind = keyof typeof prefixes;

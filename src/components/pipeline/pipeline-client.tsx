@@ -14,7 +14,20 @@ import {
   type DragStartEvent,
 } from "@dnd-kit/core";
 import { MessageSquareText, Settings2, Trophy, XCircle } from "lucide-react";
-import type { LossReason, PriorityValue, StageDto } from "@/lib/types";
+import type {
+  BrandRefDto,
+  HouseDto,
+  LossReason,
+  PriorityValue,
+  StageDto,
+} from "@/lib/types";
+import { BrandChip, HouseBadge } from "@/components/brand-chip";
+import {
+  BrandFilter,
+  useBrandFilter,
+  useBrands,
+  type BrandDto,
+} from "@/components/brand-picker";
 import { formatMoneyCents, sumable } from "@/lib/money";
 import { cn } from "@/lib/utils";
 import { ContactAvatar } from "@/components/avatar";
@@ -36,6 +49,10 @@ export type BoardLead = {
   amountCents: number | null;
   currency: string | null;
   priority: PriorityValue | null;
+  /** 023: marca del trato. */
+  brand: BrandRefDto;
+  /** 10c: tratos del mismo contacto en las otras marcas. */
+  house?: HouseDto;
 };
 
 export function PipelineClient() {
@@ -59,6 +76,9 @@ export function PipelineClient() {
    */
   const [abiertoId, setAbiertoId] = useState<string | null>(null);
   const abierto = leads.find((l) => l.id === abiertoId) ?? null;
+  const { brands, multi } = useBrands();
+  const brandFilter = useBrandFilter(brands);
+  const visibles = leads.filter((l) => brandFilter.visible(l.brand?.id));
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
@@ -179,6 +199,23 @@ export function PipelineClient() {
         </Button>
       </header>
 
+      {multi && brands && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 sm:px-6">
+          <BrandFilter
+            brands={brands}
+            selected={brandFilter.selected}
+            onToggle={brandFilter.toggle}
+          />
+          <BoardTotals
+            brands={brands.filter((b) => brandFilter.visible(b.id))}
+            leads={visibles.filter(
+              (l) => stages.find((s) => s.id === l.stageId)?.kind !== "lost"
+            )}
+            currency={currency}
+          />
+        </div>
+      )}
+
       {/* El tablero se arrastra en horizontal; en el teléfono cada columna
           se detiene en su sitio (snap) para no quedar a medio camino. */}
       <div className="flex-1 snap-x snap-mandatory overflow-x-auto p-3 sm:snap-none sm:p-4">
@@ -195,7 +232,8 @@ export function PipelineClient() {
                 currency={currency}
                 onEditAmount={setEditandoMonto}
                 onOpen={(l) => setAbiertoId(l.id)}
-                leads={leads
+                showBrand={multi}
+                leads={visibles
                   .filter((l) => l.stageId === stage.id)
                   .sort((a, b) => a.position - b.position)}
               />
@@ -203,7 +241,7 @@ export function PipelineClient() {
           </div>
           <DragOverlay>
             {activeLead ? (
-              <LeadCard lead={activeLead} currency={currency} overlay />
+              <LeadCard lead={activeLead} currency={currency} showBrand={multi} overlay />
             ) : null}
           </DragOverlay>
         </DndContext>
@@ -274,6 +312,8 @@ function totalesDeEtapa(leads: BoardLead[], businessCurrency: string) {
   let totalCents = 0;
   let sinMonto = 0;
   let otraMoneda = 0;
+  /** 023: lo sumado, repartido por marca. */
+  const porMarca = new Map<string, number>();
 
   for (const l of leads) {
     if (l.amountCents === null) {
@@ -285,8 +325,46 @@ function totalesDeEtapa(leads: BoardLead[], businessCurrency: string) {
       continue;
     }
     totalCents += l.amountCents;
+    porMarca.set(l.brand.id, (porMarca.get(l.brand.id) ?? 0) + l.amountCents);
   }
-  return { totalCents, sinMonto, otraMoneda };
+  return { totalCents, sinMonto, otraMoneda, porMarca };
+}
+
+/** 023 — Total del embudo (sin las etapas perdidas): general y por marca. */
+function BoardTotals({
+  brands,
+  leads,
+  currency,
+}: {
+  brands: BrandDto[];
+  leads: BoardLead[];
+  currency: string;
+}) {
+  const { totalCents, otraMoneda, porMarca } = totalesDeEtapa(leads, currency);
+  return (
+    <div
+      data-testid="board-totals"
+      className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]"
+    >
+      {brands.map((b) => (
+        <span key={b.id} className="flex items-center gap-1.5">
+          <BrandChip brand={b} showName className="text-text-2" />
+          <span className="tabular-nums">
+            {formatMoneyCents(porMarca.get(b.id) ?? 0, currency)}
+          </span>
+        </span>
+      ))}
+      <span className="font-semibold">
+        Total sin perdidos:{" "}
+        <span className="tabular-nums">{formatMoneyCents(totalCents, currency)}</span>
+      </span>
+      {otraMoneda > 0 && (
+        <span className="text-warning-text">
+          {otraMoneda} en otra moneda, fuera del total
+        </span>
+      )}
+    </div>
+  );
 }
 
 function StageColumn({
@@ -295,7 +373,9 @@ function StageColumn({
   currency,
   onEditAmount,
   onOpen,
+  showBrand,
 }: {
+  showBrand: boolean;
   stage: StageDto;
   leads: BoardLead[];
   currency: string;
@@ -331,6 +411,7 @@ function StageColumn({
             currency={currency}
             onEditAmount={onEditAmount}
             onOpen={onOpen}
+            showBrand={showBrand}
           />
         ))}
       </div>
@@ -375,7 +456,9 @@ function DraggableLead({
   currency,
   onEditAmount,
   onOpen,
+  showBrand,
 }: {
+  showBrand: boolean;
   lead: BoardLead;
   currency: string;
   onEditAmount: (lead: BoardLead) => void;
@@ -406,7 +489,12 @@ function DraggableLead({
       aria-label={`Abrir el trato de ${lead.contact.name}`}
       className={cn(isDragging && "opacity-40")}
     >
-      <LeadCard lead={lead} currency={currency} onEditAmount={onEditAmount} />
+      <LeadCard
+        lead={lead}
+        currency={currency}
+        showBrand={showBrand}
+        onEditAmount={onEditAmount}
+      />
     </div>
   );
 }
@@ -416,7 +504,9 @@ function LeadCard({
   currency,
   overlay = false,
   onEditAmount,
+  showBrand,
 }: {
+  showBrand: boolean;
   lead: BoardLead;
   currency: string;
   overlay?: boolean;
@@ -436,6 +526,10 @@ function LeadCard({
             <p className="truncate text-sm font-semibold">{lead.contact.name}</p>
             {lead.priority && <PriorityBadge value={lead.priority} />}
           </div>
+          <HouseBadge house={lead.house} />
+          {showBrand && (
+            <BrandChip brand={lead.brand} showName className="max-w-full text-[11px] text-text-2" />
+          )}
           <p className="text-[11px] text-muted-foreground">
             {lead.lastActivityAt
               ? `Actividad: ${formatTime(lead.lastActivityAt)}`
@@ -444,7 +538,8 @@ function LeadCard({
         </div>
         {lead.conversationId && (
           <Link
-            href={`/inbox?contact=${lead.contact.id}`}
+            // 023: con varias marcas el contacto tiene un hilo por marca.
+            href={`/inbox?contact=${lead.contact.id}${showBrand ? `&conversation=${lead.conversationId}` : ""}`}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
             aria-label="Abrir conversación"

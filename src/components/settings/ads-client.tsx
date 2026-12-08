@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { BrandPicker, useBrands } from "@/components/brand-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -71,6 +72,13 @@ export function AdsClient() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // 023: hay un solo dataset por empresa; la marca solo decide qué token de
+  // WhatsApp se reusa cuando no se pega uno.
+  const { brands, multi } = useBrands();
+  const [chosenBrand, setChosenBrand] = useState<string | null>(null);
+  const tokenBrandId = multi
+    ? (chosenBrand ?? brands?.find((b) => b.isDefault)?.id ?? null)
+    : null;
 
   const loadActivity = useCallback(async () => {
     const res = await fetch("/api/settings/capi/events").catch(() => null);
@@ -111,6 +119,7 @@ export function AdsClient() {
         // Vacío = reusar el token de WhatsApp. Se omite en vez de mandar "".
         ...(token.trim() ? { token: token.trim() } : {}),
         qualifiedStageId: qualifiedStageId || null,
+        ...(tokenBrandId ? { brandId: tokenBrandId } : {}),
       }),
     }).catch(() => null);
     setSaving(false);
@@ -154,6 +163,20 @@ export function AdsClient() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
+          {tokenBrandId && brands ? (
+            <div className="space-y-1.5">
+              <BrandPicker
+                brands={brands}
+                value={tokenBrandId}
+                onChange={setChosenBrand}
+              />
+              <p className="text-xs text-muted-foreground">
+                El conjunto de datos es uno para toda la empresa. La marca
+                elegida solo define qué token de WhatsApp se reusa al guardar
+                sin pegar uno.
+              </p>
+            </div>
+          ) : null}
           {capi ? (
             <p className="text-sm text-muted-foreground">
               Conectado al dataset{" "}

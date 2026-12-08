@@ -13,6 +13,7 @@ import {
   type SlotUtc,
 } from "@/lib/time/slots";
 import { getSettings, type CalendarSettings } from "@/server/agenda/settings";
+import { getDefaultBrand } from "@/server/brands";
 
 /**
  * 015 — Motor de disponibilidad:
@@ -78,6 +79,8 @@ export function filterFreeSlots(
 export async function computeAvailability(
   organizationId: string,
   opts?: {
+    /** 023: la agenda es por marca; sin ella, la marca por defecto. */
+    brandId?: string;
     fromISO?: string;
     toISO?: string;
     excludeBookingId?: string;
@@ -85,7 +88,9 @@ export async function computeAvailability(
     settings?: CalendarSettings;
   }
 ): Promise<AvailableSlot[]> {
-  const settings = opts?.settings ?? (await getSettings(organizationId));
+  const brandId = opts?.brandId ?? (await getDefaultBrand(organizationId)).id;
+  const settings =
+    opts?.settings ?? (await getSettings(organizationId, brandId));
   const now = opts?.now ?? new Date();
   const tz = settings.timezone;
 
@@ -96,6 +101,7 @@ export async function computeAvailability(
   if (candidates.length === 0) return [];
 
   const busy = await getBusyIntervals(organizationId, {
+    brandId,
     fromUtc: zonedWallClockToUtc(from, "00:00", tz) ?? new Date(0),
     toUtc:
       zonedWallClockToUtc(addDaysISO(to, 1), "00:00", tz) ??
@@ -125,15 +131,23 @@ export async function computeAvailability(
 export async function findSlot(
   organizationId: string,
   whenISO: string,
-  opts?: { excludeBookingId?: string; now?: Date; settings?: CalendarSettings }
+  opts?: {
+    brandId?: string;
+    excludeBookingId?: string;
+    now?: Date;
+    settings?: CalendarSettings;
+  }
 ): Promise<AvailableSlot | null> {
   const target = Date.parse(whenISO);
   if (Number.isNaN(target)) return null;
 
-  const settings = opts?.settings ?? (await getSettings(organizationId));
+  const brandId = opts?.brandId ?? (await getDefaultBrand(organizationId)).id;
+  const settings =
+    opts?.settings ?? (await getSettings(organizationId, brandId));
   const dayInTz = todayInTz(new Date(target), settings.timezone);
 
   const slots = await computeAvailability(organizationId, {
+    brandId,
     fromISO: addDaysISO(dayInTz, -1),
     toISO: addDaysISO(dayInTz, 1),
     excludeBookingId: opts?.excludeBookingId,
@@ -145,7 +159,12 @@ export async function findSlot(
 
 async function getBusyIntervals(
   organizationId: string,
-  input: { fromUtc: Date; toUtc: Date; excludeBookingId?: string }
+  input: {
+    brandId: string;
+    fromUtc: Date;
+    toUtc: Date;
+    excludeBookingId?: string;
+  }
 ): Promise<SlotUtc[]> {
   const db = getDb();
   const rows = await db
@@ -160,6 +179,8 @@ async function getBusyIntervals(
         schema.booking.organizationId,
         organizationId,
         and(
+          // 023: cada marca tiene su agenda (el índice único también).
+          eq(schema.booking.brandId, input.brandId),
           // Canceladas y no-show liberan el hueco.
           inArray(schema.booking.status, ["agendada", "realizada"]),
           // Sandbox: una cita de prueba no consume la agenda real.

@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   countVariables,
   renderBody,
@@ -10,11 +10,12 @@ import { graphRequest, MetaApiError, normalizeRecipient } from "@/lib/meta/clien
 import { scoped } from "@/lib/db/tenant";
 import { publish } from "@/server/events/bus";
 import {
-  getCredentialsByOrg,
+  getCredentialsByBrand,
   getCredentialsByWabaId,
   markReconnectRequired,
 } from "@/server/whatsapp/credentials";
-import { callGraphSend, SendError } from "@/server/inbox/send";
+import { getBrand, getDefaultBrand } from "@/server/brands";
+import { assertTemplateAllowed, callGraphSend, SendError } from "@/server/inbox/send";
 import { serializeMessage } from "@/server/inbox/ingest";
 import type { WebhookValue } from "@/server/inbox/webhook";
 
@@ -50,6 +51,41 @@ export function templateErrorStatus(err: TemplateError): number {
 
 export { countVariables, renderBody, validateBodyVariables };
 
+/**
+ * 023 — Marca sobre la que opera una ruta de plantillas: la indicada (validada
+ * contra la empresa; lanza `BrandError` si no es suya) o la marca por defecto.
+ */
+export async function resolveTemplateBrand(
+  organizationId: string,
+  brandId?: string | null
+): Promise<string> {
+  if (brandId) return (await getBrand(organizationId, brandId)).id;
+  return (await getDefaultBrand(organizationId)).id;
+}
+
+/**
+ * 023 — Marca de una plantilla (o la marca por defecto si la fila es anterior
+ * al relleno). `null` si la plantilla no es de la empresa.
+ */
+export async function brandOfTemplate(
+  organizationId: string,
+  templateId: string
+): Promise<string | null> {
+  const [row] = await getDb()
+    .select({ brandId: schema.template.brandId })
+    .from(schema.template)
+    .where(
+      scoped(
+        schema.template.organizationId,
+        organizationId,
+        eq(schema.template.id, templateId)
+      )
+    )
+    .limit(1);
+  if (!row) return null;
+  return row.brandId ?? (await getDefaultBrand(organizationId)).id;
+}
+
 type TemplateRow = typeof schema.template.$inferSelect;
 
 export function serializeTemplate(t: TemplateRow) {
@@ -67,12 +103,14 @@ export function serializeTemplate(t: TemplateRow) {
 /** Crea la plantilla y la manda a aprobación de Meta (FR-050). */
 export async function createTemplate(
   organizationId: string,
+  brandId: string,
   input: { name: string; language: string; category: string; body: string }
 ): Promise<TemplateRow> {
   const variableError = validateBodyVariables(input.body);
   if (variableError) throw new TemplateError("invalid", variableError);
 
-  const creds = await getCredentialsByOrg(organizationId);
+  // 023: la plantilla se aprueba en la cuenta de Meta de SU marca.
+  const creds = await getCredentialsByBrand(organizationId, brandId);
   if (!creds) {
     throw new TemplateError("not_connected", "Conecta tu número de WhatsApp primero");
   }
@@ -119,7 +157,7 @@ export async function createTemplate(
   } catch (err) {
     if (err instanceof MetaApiError) {
       if (err.isAuthError) {
-        await markReconnectRequired(organizationId);
+        await markReconnectRequired(organizationId, brandId);
         throw new TemplateError("reconnect_required", "El token expiró: reconecta el número");
       }
       if (err.status === 0 || err.status >= 500) {
@@ -136,6 +174,7 @@ export async function createTemplate(
     .values({
       id: newId("template"),
       organizationId,
+      brandId,
       name,
       language: input.language,
       category: input.category,
@@ -146,6 +185,7 @@ export async function createTemplate(
     .onConflictDoUpdate({
       target: [
         schema.template.organizationId,
+        schema.template.brandId,
         schema.template.name,
         schema.template.language,
       ],
@@ -179,8 +219,11 @@ function mapMetaStatus(
  * modo agencia: los webhooks de plantillas NO siguen el override de callback,
  * así que el pull es la vía universal (DV-VC-04/DV-VC-15).
  */
-export async function syncTemplates(organizationId: string): Promise<number> {
-  const creds = await getCredentialsByOrg(organizationId);
+export async function syncTemplates(
+  organizationId: string,
+  brandId: string
+): Promise<number> {
+  const creds = await getCredentialsByBrand(organizationId, brandId);
   if (!creds) {
     throw new TemplateError("not_connected", "Conecta tu número de WhatsApp primero");
   }
@@ -195,7 +238,7 @@ export async function syncTemplates(organizationId: string): Promise<number> {
   } catch (err) {
     if (err instanceof MetaApiError) {
       if (err.isAuthError) {
-        await markReconnectRequired(organizationId);
+        await markReconnectRequired(organizationId, brandId);
         throw new TemplateError("reconnect_required", "El token expiró: reconecta el número");
       }
       throw new TemplateError("meta_unavailable", "No se pudo consultar Meta");
@@ -207,7 +250,13 @@ export async function syncTemplates(organizationId: string): Promise<number> {
   const local = await db
     .select()
     .from(schema.template)
-    .where(scoped(schema.template.organizationId, organizationId));
+    .where(
+      scoped(
+        schema.template.organizationId,
+        organizationId,
+        eq(schema.template.brandId, brandId)
+      )
+    );
 
   let updated = 0;
   for (const remote of data.data ?? []) {
@@ -261,8 +310,11 @@ export async function applyTemplateStatusEvent(
       updatedAt: new Date(),
     })
     .where(
-      and(
-        eq(schema.template.organizationId, creds.organizationId),
+      scoped(
+        schema.template.organizationId,
+        creds.organizationId,
+        // 023: la cuenta de Meta es de una marca; sus plantillas, también.
+        eq(schema.template.brandId, creds.brandId),
         eq(schema.template.name, name),
         eq(schema.template.language, language)
       )
@@ -335,8 +387,22 @@ export async function sendTemplate(input: {
       "Conversación de prueba del Laboratorio: el envío real está prohibido"
     );
   }
+  // 020 (FR-6): jamás una plantilla a un contacto con baja.
+  await assertTemplateAllowed(input.conversationId, input.organizationId);
 
-  const creds = await getCredentialsByOrg(input.organizationId);
+  // 023: sale por el número de la marca de la conversación, nunca por otro;
+  // y la plantilla tiene que ser de esa misma marca (su cuenta de Meta).
+  const brandId = row.conversation.brandId;
+  if (!brandId) throw new TemplateError("not_connected", "Sin número conectado");
+  const templateBrandId =
+    template.brandId ?? (await getDefaultBrand(input.organizationId)).id;
+  if (templateBrandId !== brandId) {
+    throw new TemplateError(
+      "invalid",
+      "La plantilla es de otra marca: usa una de la marca de esta conversación"
+    );
+  }
+  const creds = await getCredentialsByBrand(input.organizationId, brandId);
   if (!creds) throw new TemplateError("not_connected", "Sin número conectado");
   if (creds.status === "reconnect_required") {
     throw new TemplateError("reconnect_required", "Reconecta el número");

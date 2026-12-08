@@ -19,7 +19,7 @@ const profile = {
   greeting: null,
   escalationMode: "cita" as const,
   delayMinSec: 10,
-  delayMaxSec: 300,
+  delayMaxSec: 300, jevMode: "off" as const, formality: "usted" as const, guardMode: "shadow" as const, allowedDomains: [] as string[], maxReplyChars: 900, languages: ["es"] as ("es" | "en" | "pt")[], brandId: "br_test",
   createdAt: new Date(),
   updatedAt: new Date(),
 };
@@ -81,5 +81,27 @@ describe("prompt del agente con agenda", () => {
 
   it("renderOffers es determinista y legible", () => {
     expect(renderOffers(OFFERS).split("\n")).toHaveLength(3);
+  });
+});
+
+describe("021 — idioma del prompt", () => {
+  const base = { profile, kb: [], stages: [{ name: "Nuevo" }] };
+  it("sin idioma, el prompt es el de siempre: español y con trato", () => {
+    const p = buildAgentSystemPrompt(base);
+    expect(p).toContain("Respondes SIEMPRE en español neutro");
+    expect(p).toContain("Trato: habla siempre de usted");
+    expect(p).not.toContain("IDIOMA (obligatorio)");
+    expect(buildAgentSystemPrompt({ ...base, language: "es", primaryLanguage: "es" })).toBe(p);
+  });
+  it("en inglés ordena responder en inglés, traducir el conocimiento y no usar el trato español", () => {
+    const p = buildAgentSystemPrompt({ ...base, language: "en", primaryLanguage: "es" });
+    expect(p).toContain("Respondes SIEMPRE en inglés");
+    expect(p).toContain("IDIOMA (obligatorio)");
+    expect(p).toContain("No traduzcas nombres propios");
+    expect(p).not.toContain("Trato:");
+  });
+  it("en portugués igual", () => {
+    const p = buildAgentSystemPrompt({ ...base, language: "pt", primaryLanguage: "es" });
+    expect(p).toContain("Respondes SIEMPRE en portugués de Brasil");
   });
 });

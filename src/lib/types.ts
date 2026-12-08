@@ -2,12 +2,79 @@
 
 import type { Channel } from "@/lib/channels";
 
+/** 023 — Lo que la pantalla necesita para pintar la marca de una fila o tarjeta. */
+export type BrandRefDto = {
+  id: string;
+  name: string;
+  /** Hex del acento; null ⇒ el acento de la empresa. */
+  color: string | null;
+  logo: string | null;
+};
+
+/**
+ * 023 paso 10c — Cliente de la casa: lo que una marca sabe de los tratos del
+ * mismo contacto en las otras. Sin montos ni conversaciones: lo ve también
+ * quien solo tiene acceso a esta marca.
+ */
+export type HouseDto = {
+  /** Tiene trato en otra marca de la empresa. */
+  isReturning: boolean;
+  /** Hoy está en servicio con otra marca. */
+  inService: boolean;
+  otherBrands: {
+    id: string;
+    name: string;
+    color: string | null;
+    stageKind: StageKind;
+  }[];
+};
+
+/**
+ * 10c — Un trato del contacto en una marca, para el panel del contacto. Los
+ * montos y la conversación solo viajan si el usuario ve esa marca (y, los
+ * montos, si su rol los ve).
+ */
+export type HouseDealDto = {
+  brand: BrandRefDto;
+  stage: { name: string; kind: StageKind };
+  /** Hoy está en servicio con esta marca. */
+  inServiceToday: boolean;
+  serviceStartDate: string | null;
+  serviceEndDate: string | null;
+  /** Ausentes en marcas que el usuario no ve. */
+  leadId?: string;
+  conversationId?: string | null;
+  amountCents?: number | null;
+  currency?: string | null;
+};
+
+export type ContactHouseDto = {
+  isReturning: boolean;
+  /** Marca con la que está en servicio hoy, o null. */
+  inServiceWith: string | null;
+  deals: HouseDealDto[];
+};
+
 export type ConversationDto = {
   id: string;
+  /** 023: marca de la conversación (la del número al que escribió el cliente). */
+  brand: BrandRefDto;
+  /** 023 paso 10c: tratos del mismo contacto en las otras marcas. */
+  house: HouseDto;
   /** 014: canal de la conversacion, para el distintivo de la bandeja. */
   channel: Channel;
-  contact: { id: string; name: string; phone: string | null };
+  contact: {
+    id: string;
+    name: string;
+    phone: string | null;
+    /** 020: ISO de cuando pidió no recibir mensajes (baja), o null. */
+    optedOutAt: string | null;
+  };
   stageName: string | null;
+  /** 020: ISO de cuando las reglas la marcaron como publicidad, o null. */
+  spamAt: string | null;
+  /** 020: qué regla la marcó (masivo, rafaga, contenido), o null. */
+  spamRule: string | null;
   aiEnabled: boolean;
   handoffAt: string | null;
   handoffReason: string | null;
@@ -69,8 +136,19 @@ export type StageDto = {
   id: string;
   name: string;
   position: number;
-  kind: "open" | "won" | "lost";
+  kind: StageKind;
 };
+
+/**
+ * 025 — Tipos de etapa. `operation` (servicio en curso) y `closed` (servicio
+ * finalizado) son posventa: para los totales de venta cuentan como vendido.
+ */
+export type StageKind = "open" | "won" | "lost" | "operation" | "closed";
+
+/** ¿El trato está vendido? (`won`, `operation` o `closed`). */
+export function isSoldKind(kind: StageKind): boolean {
+  return kind === "won" || kind === "operation" || kind === "closed";
+}
 
 /** Un dato de la ficha. Escalar a propósito: ver `server/bot/ficha`. */
 export type FichaValue = string | number | boolean;
@@ -123,7 +201,13 @@ export const LOSS_REASON_LABEL: Record<LossReason, string> = {
 };
 
 /** Quién provocó un movimiento de etapa. */
-export type StageChangeSource = "dueno" | "bot" | "sistema" | "migracion";
+export type StageChangeSource =
+  | "dueno"
+  | "bot"
+  | "sistema"
+  | "migracion"
+  /** 023 paso 10c: nació en una marca siendo ya cliente de otra. */
+  | "cliente_de_la_casa";
 
 /* ============================================================
  * Fuente del prospecto

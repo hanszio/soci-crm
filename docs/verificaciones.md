@@ -37,3 +37,15 @@ Antes de T3.7 (fases 0 a 2): la agenda usa el modo actual de Vocero, donde cada 
 1. Meta: crear la app en developers.facebook.com → añadir WhatsApp → en *Configuración → Básica* subir icono, política de privacidad (temporal: página de vibedigital.agency) → *Verificación de negocio* en business.facebook.com → pedir permisos `whatsapp_business_management` y `whatsapp_business_messaging` en App Review → solicitar Tech Provider (*WhatsApp → Partner Solutions*). Mientras tanto, para la demo: número de pruebas + token de System User en modo directo.
 2. Google: console.cloud.google.com → proyecto `soci-vibedigital` → habilitar *Google Calendar API* → *OAuth consent screen* Externo, nombre "Soci", dominio autorizado `vibedigital.agency` → *Credentials → OAuth client ID (Web)* con el redirect de arriba → *Publish app* → iniciar *Verification*.
 3. Pegar en Coolify: `META_APP_SECRET`, y (desde T3.7) `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`.
+
+## Varias marcas en una empresa (023)
+
+Cada marca tiene **su propia cuenta de Meta** y su número: los requisitos «por empresa» de arriba se repiten **por marca**. Un número que ya está en la app WhatsApp Business entra por coexistencia (la app sigue funcionando). Guía: [marcas.md](marcas.md).
+
+## Coexistencia (Embedded Signup)
+
+| Nivel | Qué | Cuándo | Quién |
+|---|---|---|---|
+| **Global (una vez)** | Confirmar la condición de **Tech Provider**; crear la configuración de *Facebook Login for Business* (WhatsApp Embedded Signup); permitir el dominio para el SDK de JavaScript; suscribir `account_update`, `history`, `smb_app_state_sync` y `smb_message_echoes`; definir `WA_EMBEDDED_SIGNUP`, `META_APP_ID`, `META_ES_CONFIG_ID`, `META_APP_SECRET`. | Antes del primer alta real (bloqueante). | Hans. |
+| **Prueba real** | Alta con un número que ya esté en la app WhatsApp Business, confirmando en el teléfono. No la cubre ninguna prueba automática. | Tras lo anterior. | Hans. |
+| **Por empresa** | Un número en la app WhatsApp Business ≥ 2.24.17 (aquí sí puede estar en la app) y seguir [coexistencia.md](coexistencia.md). | Al dar de alta. | La empresa. |

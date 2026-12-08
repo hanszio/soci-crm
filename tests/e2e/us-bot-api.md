@@ -130,3 +130,19 @@ CRM no impone un cuestionario.
 39. Con Meta caído (token `...-invalid` en el mock), typing → **200**
     `{ok:false, reason:"meta_error"}`: es best-effort por contrato, al bot
     jamás le vale reintentarlo.
+
+## Marcas (023)
+
+40. `GET /api/bot/context` responde además `brand: {id, slug, name}`.
+41. Un contacto con conversación en dos marcas, consultado por `identity` sin
+    `brandSlug` → **409** `brand_required` con `conversations[]`
+    (`conversationId` y `brand`). Con `brandSlug` → la de esa marca. Un slug
+    desconocido → **404** `brand_not_found`.
+42. `GET /api/bot/profile?brandSlug=` devuelve el perfil y las fichas de esa
+    marca más las compartidas; sin él, la marca por defecto.
+43. `POST /api/bot/knowledge/search {query, brandSlug}` busca solo en esa marca
+    y en lo compartido.
+44. `GET /api/bot/availability` usa siempre la marca de la conversación; un
+    `brandSlug` distinto → **409** `brand_mismatch`.
+45. Un documento o una variante creados en la marca 2 no aparecen en el turno
+    ni en las pantallas de la marca 1.

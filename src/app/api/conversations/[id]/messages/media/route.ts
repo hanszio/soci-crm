@@ -1,4 +1,5 @@
 import { apiError, withAuth } from "@/lib/api";
+import { allowedBrandIds } from "@/lib/auth/permissions";
 import { getConversation } from "@/server/inbox/queries";
 import { SendError, sendMediaMessage } from "@/server/inbox/send";
 import { MediaValidationError } from "@/server/whatsapp/media";
@@ -15,6 +16,7 @@ const SEND_ERROR_STATUS: Record<SendError["code"], number> = {
   meta_error: 422,
   meta_unavailable: 503,
   upload_failed: 502,
+  opted_out: 409,
 };
 
 /**
@@ -24,7 +26,7 @@ const SEND_ERROR_STATUS: Record<SendError["code"], number> = {
  */
 export const POST = withAuth(async (session, req: Request, ctx: Params) => {
   const { id } = await ctx.params;
-  const conv = await getConversation(session.organizationId, id);
+  const conv = await getConversation(session.organizationId, id, allowedBrandIds(session));
   if (!conv) return apiError(404, "not_found", "Conversación no encontrada");
 
   const form = await req.formData().catch(() => null);

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Plus, Sparkles, Trash2 } from "lucide-react";
+import { BrandScope, withBrand } from "@/components/brand-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,6 +10,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { CatalogSection } from "@/components/agent/catalog-section";
+import { GuardSection } from "@/components/agent/guard-section";
+import { KnowledgeSection } from "@/components/agent/knowledge-section";
+import { RepliesSection } from "@/components/agent/replies-section";
+import { LANGUAGES, LANGUAGE_LABEL, type Lang } from "@/lib/languages";
 
 type Profile = {
   enabled: boolean;
@@ -20,10 +25,19 @@ type Profile = {
   escalationMode: "cita" | "humano";
   delayMinSec: number;
   delayMaxSec: number;
+  jevMode: "off" | "shadow" | "on";
+  formality: "usted" | "tu";
+  guardMode: "off" | "shadow" | "on";
+  allowedDomains: string[];
+  maxReplyChars: number;
+  /** 021: el primero es el idioma principal. */
+  languages: Lang[];
 };
 
 type KbEntry = {
   id: string;
+  /** 023: null = compartida por todas las marcas. */
+  brandId: string | null;
   kind: "qa" | "block";
   question: string | null;
   answer: string | null;
@@ -31,25 +45,31 @@ type KbEntry = {
 };
 
 export function AgentClient() {
+  return <BrandScope fill>{(brandId) => <AgentScreen brandId={brandId} />}</BrandScope>;
+}
+
+function AgentScreen({ brandId }: { brandId: string | null }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [aiConfigured, setAiConfigured] = useState(true);
+  const [jevAvailable, setJevAvailable] = useState(false);
   const [entries, setEntries] = useState<KbEntry[]>([]);
   const [kbSize, setKbSize] = useState<{ chars: number; warnAt: number; warning: boolean } | null>(null);
   const [saved, setSaved] = useState(false);
 
   const refetch = useCallback(async () => {
     const [p, kb, size] = await Promise.all([
-      fetch("/api/agent/profile").then((r) => (r.ok ? r.json() : null)),
-      fetch("/api/kb").then((r) => (r.ok ? r.json() : null)),
-      fetch("/api/kb/size").then((r) => (r.ok ? r.json() : null)),
+      fetch(withBrand("/api/agent/profile", brandId)).then((r) => (r.ok ? r.json() : null)),
+      fetch(withBrand("/api/kb", brandId)).then((r) => (r.ok ? r.json() : null)),
+      fetch(withBrand("/api/kb/size", brandId)).then((r) => (r.ok ? r.json() : null)),
     ]).catch(() => [null, null, null]);
     if (p) {
       setProfile(p.profile);
       setAiConfigured(p.aiConfigured);
+      setJevAvailable(Boolean(p.jevAvailable));
     }
     if (kb) setEntries(kb.entries);
     if (size) setKbSize(size);
-  }, []);
+  }, [brandId]);
 
   useEffect(() => {
     void refetch();
@@ -64,7 +84,7 @@ export function AgentClient() {
   }
 
   async function saveProfile(patch: Partial<Profile>) {
-    await fetch("/api/agent/profile", {
+    await fetch(withBrand("/api/agent/profile", brandId), {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(patch),
@@ -116,9 +136,20 @@ export function AgentClient() {
       )}
 
       <div className="grid gap-4 p-4 sm:gap-6 sm:p-6 lg:grid-cols-2">
-        <ProfileSection profile={profile} onSave={saveProfile} />
-        <KbSection entries={entries} kbSize={kbSize} onChanged={() => void refetch()} />
-        <CatalogSection />
+        <ProfileSection profile={profile} jevAvailable={jevAvailable} onSave={saveProfile} />
+        <GuardSection
+          brandId={brandId}
+          settings={{
+            guardMode: profile.guardMode,
+            allowedDomains: profile.allowedDomains,
+            maxReplyChars: profile.maxReplyChars,
+          }}
+          onSaved={() => void refetch()}
+        />
+        <KbSection brandId={brandId} entries={entries} kbSize={kbSize} onChanged={() => void refetch()} />
+        <KnowledgeSection brandId={brandId} onFaqsImported={refetch} />
+        <CatalogSection brandId={brandId} />
+        <RepliesSection brandId={brandId} />
       </div>
     </div>
   );
@@ -126,9 +157,11 @@ export function AgentClient() {
 
 function ProfileSection({
   profile,
+  jevAvailable,
   onSave,
 }: {
   profile: Profile;
+  jevAvailable: boolean;
   onSave: (patch: Partial<Profile>) => Promise<void>;
 }) {
   const [form, setForm] = useState(profile);
@@ -200,6 +233,83 @@ function ProfileSection({
           </p>
         </div>
         <div className="space-y-1.5">
+          <Label htmlFor="agent-formality">Trato al cliente</Label>
+          <select
+            id="agent-formality"
+            className="h-9 w-full rounded-sm border border-border bg-background px-2 text-sm"
+            value={form.formality}
+            onChange={(e) => setForm({ ...form, formality: e.target.value as Profile["formality"] })}
+          >
+            <option value="usted">De usted</option>
+            <option value="tu">De tú</option>
+          </select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="agent-language-primary">Idioma principal</Label>
+          <select
+            id="agent-language-primary"
+            className="h-9 w-full rounded-sm border border-border bg-background px-2 text-sm"
+            value={form.languages[0] ?? "es"}
+            onChange={(e) => {
+              const primary = e.target.value as Lang;
+              setForm({ ...form, languages: [primary, ...form.languages.filter((l) => l !== primary)] });
+            }}
+          >
+            {LANGUAGES.map((l) => (
+              <option key={l} value={l}>
+                {LANGUAGE_LABEL[l]}
+              </option>
+            ))}
+          </select>
+          <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1">
+            {LANGUAGES.filter((l) => l !== (form.languages[0] ?? "es")).map((l) => (
+              <label key={l} className="flex items-center gap-1.5 text-sm">
+                <input
+                  type="checkbox"
+                  data-testid={`agent-language-${l}`}
+                  checked={form.languages.includes(l)}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      languages: e.target.checked
+                        ? [...form.languages, l]
+                        : form.languages.filter((x) => x !== l),
+                    })
+                  }
+                />
+                También atiende en {LANGUAGE_LABEL[l].toLowerCase()}
+              </label>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Escribe las instrucciones, el saludo y el conocimiento en el idioma
+            principal. Si el cliente escribe en otro de los marcados, el agente
+            le responde en ese idioma.
+          </p>
+        </div>
+        {jevAvailable && (
+          <div className="space-y-1.5">
+            <Label htmlFor="agent-jev-mode">Respuestas rápidas (Jev)</Label>
+            <select
+              id="agent-jev-mode"
+              className="h-9 w-full rounded-sm border border-border bg-background px-2 text-sm"
+              value={form.jevMode}
+              onChange={(e) =>
+                setForm({ ...form, jevMode: e.target.value as Profile["jevMode"] })
+              }
+            >
+              <option value="off">Apagado: todo lo responde el modelo de IA</option>
+              <option value="shadow">Observar: decide y registra, pero no responde</option>
+              <option value="on">Encendido: responde directo lo simple, el resto va al modelo</option>
+            </select>
+            <p className="text-xs text-muted-foreground">
+              Saludos, acuses, preguntas frecuentes, horarios y archivos salen
+              al instante de tus respuestas con variantes y tus fichas. Lo
+              complejo sigue yendo al modelo de IA.
+            </p>
+          </div>
+        )}
+        <div className="space-y-1.5">
           <Label htmlFor="agent-escalation-mode">Cuando piden un humano</Label>
           <select
             id="agent-escalation-mode"
@@ -243,10 +353,12 @@ function ProfileSection({
 }
 
 function KbSection({
+  brandId,
   entries,
   kbSize,
   onChanged,
 }: {
+  brandId: string | null;
   entries: KbEntry[];
   kbSize: { chars: number; warnAt: number; warning: boolean } | null;
   onChanged: () => void;
@@ -254,10 +366,12 @@ function KbSection({
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [block, setBlock] = useState("");
+  const [shared, setShared] = useState(false);
+  const target = brandId && shared ? "shared" : brandId;
 
   async function addQa() {
     if (!question.trim() || !answer.trim()) return;
-    await fetch("/api/kb", {
+    await fetch(withBrand("/api/kb", target), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ kind: "qa", question, answer }),
@@ -269,7 +383,7 @@ function KbSection({
 
   async function addBlock() {
     if (!block.trim()) return;
-    await fetch("/api/kb", {
+    await fetch(withBrand("/api/kb", target), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ kind: "block", content: block }),
@@ -308,6 +422,12 @@ function KbSection({
         )}
       </CardHeader>
       <CardContent className="space-y-4">
+        {brandId && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={shared} onChange={(e) => setShared(e.target.checked)} />
+            Lo que agregue vale para todas las marcas
+          </label>
+        )}
         <div className="space-y-2 rounded-md border p-3">
           <p className="text-sm font-medium">Nueva pregunta / respuesta</p>
           <Input
@@ -347,6 +467,9 @@ function KbSection({
           {entries.map((e) => (
             <li key={e.id} className="flex items-start gap-2 rounded-md border p-3">
               <div className="min-w-0 flex-1 text-sm">
+                {brandId && e.brandId === null && (
+                  <Badge variant="secondary" className="mb-1">Todas las marcas</Badge>
+                )}
                 {e.kind === "qa" ? (
                   <>
                     <p className="font-medium">{e.question}</p>

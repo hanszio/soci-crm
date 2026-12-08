@@ -1,0 +1,22 @@
+# 019 — Tareas
+
+- [x] T01 Esquema `knowledge.ts` + `turn_decision.retrieval` + ids + migración 0020
+- [x] T02 `text.ts`, `chunk.ts`, `bm25.ts` + tests unitarios
+- [x] T03 `html.ts` + tests unitarios (texto, enlaces, FAQ JSON-LD, hreflang)
+- [x] T04 `ssrf.ts`, `fetch.ts`, `crawl.ts` + tests de `ssrf`
+- [x] T05 `sources.ts` (alta, indexado en segundo plano, reindexar, borrar, FAQ → fichas, embeddings opcionales)
+- [x] T06 `retrieve.ts` (índice por organización, RRF con vectores)
+- [x] T07 API `/api/knowledge/*` y `/api/bot/knowledge/search`
+- [x] T08 `grade.ts` + `prompt.ts` + cableado en `pipeline.ts`/`prompts.ts` + registro en `turn_decision`
+- [x] T09 Fichas top-60 por parecido para Jev
+- [x] T10 Juez del Laboratorio y perfil del bot con conocimiento documental
+- [x] T11 Mocks: typesafe-mock (Nouls de fragmento y verificación), ai-mock (eco de fragmentos), embeddings por bolsa de palabras
+- [x] T12 UI `knowledge-section.tsx` en Agente
+- [x] T13 E2E en `scripts/e2e-selftest.mjs` + `tests/e2e/us-conocimiento.md`
+- [x] T14 `verify.ts` + clave `confirmar_dato` en el banco + cableado
+- [x] T15 `scripts/rag-eval.ts` (Jev real, contenido de Contabiz) y umbrales
+- [x] T16 `org-apply.mjs`: logo, knowledge, `--site-url`
+- [x] T17 Plantilla y alta local de Contabiz; verificación en navegador
+- [x] T18 Gate técnico + E2E con JEV apagado y encendido
+- [x] T19 Documentación: `.env.example`, `CLAUDE.md` (mapa), `PLAN.md` (Fase 4), memoria
+- [x] T20 Marca por empresa: el acento, el título, el icono de la pestaña y el mosaico del menú salen de la organización de la sesión (antes, de la primera de la instancia); el mosaico pinta el icono subido

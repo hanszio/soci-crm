@@ -1,7 +1,8 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull, or } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
+import { getDefaultBrand } from "@/server/brands";
 import {
   MediaValidationError,
   readMediaFile,
@@ -29,7 +30,16 @@ export async function listItems(organizationId: string): Promise<CatalogItem[]> 
     .orderBy(asc(schema.catalogItem.position), asc(schema.catalogItem.createdAt));
 }
 
-export async function listActiveItems(organizationId: string): Promise<CatalogItem[]> {
+/** 023 — Lo de la marca más lo compartido (`brand_id` nulo). */
+async function ofBrand(organizationId: string, brandId?: string) {
+  const id = brandId ?? (await getDefaultBrand(organizationId)).id;
+  return or(eq(schema.catalogItem.brandId, id), isNull(schema.catalogItem.brandId));
+}
+
+export async function listActiveItems(
+  organizationId: string,
+  brandId?: string
+): Promise<CatalogItem[]> {
   const db = getDb();
   return db
     .select()
@@ -38,7 +48,8 @@ export async function listActiveItems(organizationId: string): Promise<CatalogIt
       scoped(
         schema.catalogItem.organizationId,
         organizationId,
-        eq(schema.catalogItem.active, true)
+        eq(schema.catalogItem.active, true),
+        await ofBrand(organizationId, brandId)
       )
     )
     .orderBy(asc(schema.catalogItem.position), asc(schema.catalogItem.createdAt));
@@ -47,7 +58,8 @@ export async function listActiveItems(organizationId: string): Promise<CatalogIt
 /** Solo lo que es de la org Y está activo: lo que el modelo puede mandar. */
 export async function getSendableItem(
   organizationId: string,
-  itemId: string
+  itemId: string,
+  brandId?: string
 ): Promise<CatalogItem | null> {
   const db = getDb();
   const rows = await db
@@ -57,7 +69,8 @@ export async function getSendableItem(
       scoped(
         schema.catalogItem.organizationId,
         organizationId,
-        and(eq(schema.catalogItem.id, itemId), eq(schema.catalogItem.active, true))
+        and(eq(schema.catalogItem.id, itemId), eq(schema.catalogItem.active, true)),
+        await ofBrand(organizationId, brandId)
       )
     )
     .limit(1);

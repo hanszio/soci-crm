@@ -65,6 +65,30 @@ describe("chatJson (reintentos y errores tipados)", () => {
     expect(JSON.stringify(secondBody.messages)).toContain("STRICT");
   });
 
+  it("prosa dos veces con proseFallback → el texto sale como respuesta, sin tercer intento", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(providerResponse("Buena pregunta."))
+      .mockResolvedValueOnce(providerResponse("Sí, hay opción vegetariana. ¿De qué país viajas?"));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await chatJson(schema, [{ role: "user", content: "hola" }], {
+      proseFallback: (prose) => ({ action: "reply", text: prose }),
+    });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.data.text).toBe("Sí, hay opción vegetariana. ¿De qué país viajas?");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("un JSON roto no se rescata como prosa", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => providerResponse('{"action":"reply","text":"cortad'));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await chatJson(schema, [{ role: "user", content: "hola" }], {
+      proseFallback: (prose) => ({ action: "reply", text: prose }),
+    });
+    expect(result.ok).toBe(false);
+  });
+
   it("proveedor caído (500 persistente) → error tipado, jamás excepción", async () => {
     const fetchMock = vi
       .fn()

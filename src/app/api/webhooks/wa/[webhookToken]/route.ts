@@ -7,6 +7,11 @@ import {
 } from "@/server/inbox/webhook";
 import { processEchoesValue, processMessagesValue } from "@/server/inbox/ingest";
 import { processTemplateStatusValue } from "@/server/whatsapp/template-events";
+import {
+  processAccountUpdateValue,
+  processHistoryValue,
+  processStateSyncValue,
+} from "@/server/whatsapp/coexistence";
 
 /**
  * Webhook público de WhatsApp (contrato webhook.md).
@@ -69,6 +74,13 @@ export async function POST(req: Request, { params }: Params) {
 }
 
 async function processPayload(payload: WebhookPayload): Promise<void> {
+  // 026: Meta documenta el aviso «historial no compartido» (2593109) como un
+  // `value` suelto, sin entry/changes. Se acepta también esa forma.
+  const bare = payload as Record<string, unknown>;
+  if (!payload.entry && Array.isArray(bare.history)) {
+    await processHistoryValue(bare);
+    return;
+  }
   for (const entry of payload.entry ?? []) {
     for (const change of entry.changes ?? []) {
       if (!change.value) continue;
@@ -79,6 +91,15 @@ async function processPayload(payload: WebhookPayload): Promise<void> {
         await processEchoesValue(change.value);
       } else if (change.field === "message_template_status_update") {
         await processTemplateStatusValue(entry.id ?? null, change.value);
+      } else if (change.field === "history") {
+        // 026: historial de la app WhatsApp Business (coexistencia)
+        await processHistoryValue(change.value);
+      } else if (change.field === "smb_app_state_sync") {
+        // 026: contactos de la app WhatsApp Business (coexistencia)
+        await processStateSyncValue(change.value);
+      } else if (change.field === "account_update") {
+        // 026: desconexión / reconexión del número en coexistencia
+        await processAccountUpdateValue(entry.id ?? null, change.value);
       }
       // otros fields: ignorar sin error
     }

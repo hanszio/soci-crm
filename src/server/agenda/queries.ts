@@ -3,6 +3,7 @@ import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
 import { partsInTz } from "@/lib/time/slots";
 import { getSettings } from "@/server/agenda/settings";
+import { getDefaultBrand } from "@/server/brands";
 
 /** 015 — Listado de citas para la UI, con la hora en la zona del negocio. */
 
@@ -32,8 +33,6 @@ export async function listBookings(
   organizationId: string
 ): Promise<BookingListItem[]> {
   const db = getDb();
-  const settings = await getSettings(organizationId);
-
   const rows = await db
     .select({
       booking: schema.booking,
@@ -46,9 +45,21 @@ export async function listBookings(
     .orderBy(desc(schema.booking.scheduledAt))
     .limit(200);
 
+  // 023: cada cita se muestra en la zona horaria de la agenda de su marca.
+  const fallback = (await getDefaultBrand(organizationId)).id;
+  const timezones = new Map<string, string>();
+  for (const r of rows) {
+    const brandId = r.booking.brandId ?? fallback;
+    if (timezones.has(brandId)) continue;
+    timezones.set(brandId, (await getSettings(organizationId, brandId)).timezone);
+  }
+
   return rows.map((r) => {
     const scheduledAtUtc = r.booking.scheduledAt.toISOString();
-    const parts = partsInTz(scheduledAtUtc, settings.timezone);
+    const parts = partsInTz(
+      scheduledAtUtc,
+      timezones.get(r.booking.brandId ?? fallback)!
+    );
     return {
       id: r.booking.id,
       kind: r.booking.kind,

@@ -12,6 +12,7 @@ vi.mock("@/lib/env", () => ({ getEnv: () => ({ AGENT_JOB_POLL_MS: 2000 }) }));
 vi.mock("@/server/ai/pipeline", () => ({ runAgentTurnExclusive: async () => "ran" }));
 vi.mock("@/server/whatsapp/typing", () => ({ sendTypingIndicator: async () => ({ ok: true }) }));
 vi.mock("@/lib/db", () => ({ getDb: () => ({}) }));
+vi.mock("@/server/jobs/bubbles", () => ({ runBubbleJob: async () => {} }));
 
 function job(over: Partial<Parameters<TickDeps["fail"]>[0]> = {}) {
   return {
@@ -34,7 +35,7 @@ describe("runTick", () => {
       claim: async () => [job()],
       complete,
       fail,
-      handlers: { agent_turn: turn, agent_typing: async () => {} },
+      handlers: { agent_turn: turn, agent_typing: async () => {}, agent_bubble: async () => {} },
     });
     expect(took).toBe(1);
     expect(turn).toHaveBeenCalledOnce();
@@ -54,6 +55,7 @@ describe("runTick", () => {
           if (j.id === "ajb_1") throw new Error("proveedor caído");
         },
         agent_typing: async () => {},
+        agent_bubble: async () => {},
       },
     });
     expect(fail).toHaveBeenCalledTimes(1);
@@ -65,7 +67,7 @@ describe("runTick", () => {
       claim: async () => [],
       complete: async () => {},
       fail: async () => {},
-      handlers: { agent_turn: async () => {}, agent_typing: async () => {} },
+      handlers: { agent_turn: async () => {}, agent_typing: async () => {}, agent_bubble: async () => {} },
     });
     expect(took).toBe(0);
   });

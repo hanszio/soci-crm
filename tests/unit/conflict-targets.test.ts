@@ -57,3 +57,29 @@ describe("ON CONFLICT sobre contact", () => {
     expect(offenders).toEqual([]);
   });
 });
+
+/**
+ * 024 — Mismo riesgo con las llaves por marca: `lead` y `conversation` pasaron
+ * a ser únicos por (contacto, marca). Un `target` que nombre el contacto sin la
+ * marca apunta a un índice que ya no existe y falla en la petición.
+ */
+describe("ON CONFLICT sobre lead y conversation", () => {
+  it.each([
+    ["lead", ["contactId", "brandId"]],
+    ["conversation", ["organizationId", "contactId", "brandId"]],
+  ] as const)("%s nombra las columnas de su índice por marca", (table, columnas) => {
+    const offenders: string[] = [];
+    for (const file of tsFilesUnder(join(process.cwd(), "src"))) {
+      const source = readFileSync(file, "utf8");
+      for (const match of source.matchAll(/target:\s*\[([^\]]*)\]/g)) {
+        const body = match[1] ?? "";
+        if (!body.includes(`schema.${table}.contactId`)) continue;
+        const faltantes = columnas.filter((col) => !body.includes(`schema.${table}.${col}`));
+        if (faltantes.length > 0) {
+          offenders.push(`${file.replace(process.cwd(), "")} — le falta: ${faltantes.join(", ")}`);
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+});

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { apiError, parseBody, withAuth } from "@/lib/api";
+import { allowedBrandIds } from "@/lib/auth/permissions";
+import { getConversation } from "@/server/inbox/queries";
 import { SendError } from "@/server/inbox/send";
 import {
   sendTemplate,
@@ -23,6 +25,12 @@ export const POST = withAuth(async (session, req: Request, ctx: Params) => {
   const body = await parseBody(req, bodySchema);
   if (!body.ok) return body.response;
 
+  // 023: no se escribe en una conversación de una marca ajena.
+  const allowed = allowedBrandIds(session);
+  if (allowed && !(await getConversation(session.organizationId, id, allowed))) {
+    return apiError(404, "not_found", "Conversación no encontrada");
+  }
+
   try {
     const result = await sendTemplate({
       organizationId: session.organizationId,
@@ -38,6 +46,14 @@ export const POST = withAuth(async (session, req: Request, ctx: Params) => {
       return apiError(templateErrorStatus(err), err.code, err.message);
     }
     if (err instanceof SendError) {
+      // 020: contacto con baja → conflicto, no permiso.
+      if (err.code === "opted_out") {
+        return apiError(
+          409,
+          "opted_out",
+          "Este contacto pidió no recibir más mensajes: no se le pueden enviar plantillas"
+        );
+      }
       return apiError(403, err.code, err.message);
     }
     throw err;

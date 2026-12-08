@@ -7,6 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 
+const OPTED_OUT_REASON =
+  "Este contacto pidió no recibir mensajes. Las plantillas están bloqueadas.";
+
 /**
  * Selector de plantilla aprobada para conversaciones con ventana cerrada
  * (FR-005/FR-051). Sin plantillas aprobadas muestra el estado vacío.
@@ -14,9 +17,12 @@ import { Label } from "@/components/ui/label";
 export function TemplateSender({
   conversationId,
   onSent,
+  optedOut = false,
 }: {
   conversationId: string;
   onSent: () => void;
+  /** 020: el contacto pidió no recibir mensajes; las plantillas se bloquean. */
+  optedOut?: boolean;
 }) {
   const [templates, setTemplates] = useState<TemplateDto[] | null>(null);
   const [selectedId, setSelectedId] = useState<string>("");
@@ -84,9 +90,13 @@ export function TemplateSender({
     setSending(false);
     if (!res.ok) {
       const data = (await res.json().catch(() => null)) as {
-        error?: { message?: string };
+        error?: { code?: string; message?: string };
       } | null;
-      setError(data?.error?.message ?? "No se pudo enviar la plantilla");
+      setError(
+        res.status === 409 && data?.error?.code === "opted_out"
+          ? OPTED_OUT_REASON
+          : (data?.error?.message ?? "No se pudo enviar la plantilla")
+      );
       return;
     }
     setSelectedId("");
@@ -142,10 +152,16 @@ export function TemplateSender({
           />
         </div>
       ))}
+      {optedOut && (
+        <p data-testid="template-opted-out" className="text-xs text-destructive">
+          {OPTED_OUT_REASON}
+        </p>
+      )}
       {error && <p className="text-xs text-destructive">{error}</p>}
       <Button
         onClick={() => void send()}
-        disabled={!selected || sending || missingValue}
+        disabled={!selected || sending || missingValue || optedOut}
+        title={optedOut ? OPTED_OUT_REASON : undefined}
       >
         {sending ? "Enviando…" : "Enviar plantilla"}
       </Button>

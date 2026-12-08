@@ -3,9 +3,12 @@ import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { scoped } from "@/lib/db/tenant";
+import { getDefaultBrand } from "@/server/brands";
 
 /**
  * 016 — La conexión del negocio con su dataset de Meta.
+ *
+ * 023: un dataset por MARCA. Sin `brandId`, la marca por defecto de la empresa.
  *
  * El token se cifra con el MISMO mecanismo que el de WhatsApp (`lib/crypto`,
  * AES-256-GCM), no con un segundo: dos formas de guardar un secreto es una de
@@ -27,14 +30,29 @@ export type CapiSettingsView = {
   qualifiedStageId: string | null;
 };
 
+async function brandOrDefault(
+  organizationId: string,
+  brandId: string | undefined
+): Promise<string> {
+  return brandId ?? (await getDefaultBrand(organizationId)).id;
+}
+
 export async function getCapiSettings(
-  organizationId: string
+  organizationId: string,
+  brandId?: string
 ): Promise<CapiSettings | null> {
+  const brand = await brandOrDefault(organizationId, brandId);
   const db = getDb();
   const rows = await db
     .select()
     .from(schema.capiSettings)
-    .where(scoped(schema.capiSettings.organizationId, organizationId))
+    .where(
+      scoped(
+        schema.capiSettings.organizationId,
+        organizationId,
+        eq(schema.capiSettings.brandId, brand)
+      )
+    )
     .limit(1);
   const row = rows[0];
   if (!row) return null;
@@ -51,9 +69,10 @@ export async function getCapiSettings(
 }
 
 export async function getCapiSettingsView(
-  organizationId: string
+  organizationId: string,
+  brandId?: string
 ): Promise<CapiSettingsView | null> {
-  const settings = await getCapiSettings(organizationId);
+  const settings = await getCapiSettings(organizationId, brandId);
   if (!settings) return null;
   return {
     datasetId: settings.datasetId,
@@ -65,17 +84,20 @@ export async function getCapiSettingsView(
 
 export async function saveCapiSettings(input: {
   organizationId: string;
+  brandId?: string;
   datasetId: string;
   token: string;
   qualifiedStageId: string | null;
 }): Promise<void> {
   const db = getDb();
   const enc = encryptSecret(input.token);
+  const brandId = await brandOrDefault(input.organizationId, input.brandId);
   await db
     .insert(schema.capiSettings)
     .values({
       id: newId("capiSettings"),
       organizationId: input.organizationId,
+      brandId,
       datasetId: input.datasetId,
       tokenCipher: enc.cipher,
       tokenIv: enc.iv,
@@ -84,7 +106,7 @@ export async function saveCapiSettings(input: {
       status: "connected",
     })
     .onConflictDoUpdate({
-      target: [schema.capiSettings.organizationId],
+      target: [schema.capiSettings.brandId],
       set: {
         datasetId: input.datasetId,
         tokenCipher: enc.cipher,
@@ -98,14 +120,22 @@ export async function saveCapiSettings(input: {
 }
 
 export async function deleteCapiSettings(
-  organizationId: string
+  organizationId: string,
+  brandId?: string
 ): Promise<void> {
+  const brand = await brandOrDefault(organizationId, brandId);
   const db = getDb();
   // Los eventos ya registrados NO se borran: son la bitácora de lo que se le
   // dijo a Meta, y eso no deja de ser cierto porque el negocio desconecte.
   await db
     .delete(schema.capiSettings)
-    .where(scoped(schema.capiSettings.organizationId, organizationId));
+    .where(
+      scoped(
+        schema.capiSettings.organizationId,
+        organizationId,
+        eq(schema.capiSettings.brandId, brand)
+      )
+    );
 }
 
 /** ¿Esa etapa es de esta organización? (multi-tenancy: III). */

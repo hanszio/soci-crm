@@ -1,4 +1,5 @@
 import { withAuth } from "@/lib/api";
+import { allowedBrandIds } from "@/lib/auth/permissions";
 import {
   atribucionDisabledResponse,
   atribucionEnabled,
@@ -21,6 +22,7 @@ export const GET = withAuth(async (session, req: Request) => {
   // Un límite fuera de rango se recorta, no falla: es un panel, no un contrato
   // de paginación.
   const limit = Number.isFinite(parsed) ? parsed : undefined;
-  const events = await listConversionActivity(session.organizationId, limit);
+  // 023: un usuario limitado a ciertas marcas solo ve las conversiones de ellas.
+  const events = await listConversionActivity(session.organizationId, limit, allowedBrandIds(session));
   return Response.json({ events });
 });

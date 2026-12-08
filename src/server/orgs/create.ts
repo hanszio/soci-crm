@@ -3,6 +3,7 @@ import { hashPassword } from "better-auth/crypto";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { SEED_STAGES } from "@/server/auth/on-signup";
+import { ensureDefaultBrand } from "@/server/brands";
 import { DEFAULT_BRANDING, normalizeBranding } from "@/lib/branding";
 
 /**
@@ -117,9 +118,11 @@ export async function createOrganization(input: {
         kind: s.kind,
       }))
     );
+    const brand = await ensureDefaultBrand(organizationId, name, tx);
     await tx.insert(schema.agentProfile).values({
       id: newId("agentProfile"),
       organizationId,
+      brandId: brand.id,
     });
     return { organizationId, slug, userId };
   });

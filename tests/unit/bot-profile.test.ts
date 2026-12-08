@@ -43,7 +43,7 @@ function profileRow(overrides: Partial<AgentProfile> = {}): AgentProfile {
     greeting: "¡Hola! Soy Sofi 🦷",
     escalationMode: "cita",
     delayMinSec: 10,
-    delayMaxSec: 300,
+    delayMaxSec: 300, jevMode: "off" as const, formality: "usted" as const, guardMode: "shadow" as const, allowedDomains: [] as string[], maxReplyChars: 900, languages: ["es"] as ("es" | "en" | "pt")[], brandId: "br_test",
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -58,6 +58,8 @@ function qa(question: string, answer: string): KbEntry {
     question,
     answer,
     content: null,
+    brandId: null,
+    audience: "ambos",
     createdAt: new Date(),
     updatedAt: new Date(),
   };
@@ -136,7 +138,7 @@ describe("GET /api/bot/profile (ruta, DB fake)", () => {
   });
 
   it("instancia sin perfil (legada) → 404 no_profile", async () => {
-    dbState.queue = [[]];
+    dbState.queue = [[{ id: "br_1" }], []];
     const res = await GET(req(KEY));
     expect(res.status).toBe(404);
     const body = (await res.json()) as { error?: { code?: string } };
@@ -144,7 +146,7 @@ describe("GET /api/bot/profile (ruta, DB fake)", () => {
   });
 
   it("perfil + KB → 200 con el payload del serializador", async () => {
-    dbState.queue = [[profileRow()], [qa("¿Cuánto?", "$800.")]];
+    dbState.queue = [[{ id: "br_1" }], [profileRow()], [qa("¿Cuánto?", "$800.")]];
     const res = await GET(req(KEY));
     expect(res.status).toBe(200);
     const body = (await res.json()) as ReturnType<typeof serializeBotProfile>;

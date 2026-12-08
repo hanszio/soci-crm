@@ -1,9 +1,11 @@
 import { desc, eq } from "drizzle-orm";
+import { scoped } from "@/lib/db/tenant";
 import { getDb, schema } from "@/lib/db";
 import { getEnv } from "@/lib/env";
 import { enqueue } from "@/server/jobs/queue";
 import { kick } from "@/server/jobs/poller";
 import { computeDelaySec, typingLeadSec } from "@/server/jobs/delay";
+import { jevEnabled } from "@/server/jev/flag";
 
 /**
  * Punto de enganche tras la ingesta de un mensaje entrante REAL: calcula el
@@ -15,8 +17,10 @@ export async function maybeRunAgentTurn(conversationId: string): Promise<void> {
   const convRows = await db
     .select({
       organizationId: schema.conversation.organizationId,
+      brandId: schema.conversation.brandId,
       aiEnabled: schema.conversation.aiEnabled,
       handoffAt: schema.conversation.handoffAt,
+      handoffReason: schema.conversation.handoffReason,
       isTest: schema.conversation.isTest,
     })
     .from(schema.conversation)
@@ -24,7 +28,9 @@ export async function maybeRunAgentTurn(conversationId: string): Promise<void> {
     .limit(1);
   const conv = convRows[0];
   // El turno vuelve a comprobar todo esto; aquí solo se evita encolar basura.
-  if (!conv || conv.isTest || !conv.aiEnabled || conv.handoffAt) return;
+  if (!conv || conv.isTest || !conv.aiEnabled) return;
+  // Con handoff no hay turno, salvo la cortesía tras agendar (ver pipeline).
+  if (conv.handoffAt && !(conv.handoffReason === "cita_agendada" && jevEnabled())) return;
 
   const profileRows = await db
     .select({
@@ -33,7 +39,14 @@ export async function maybeRunAgentTurn(conversationId: string): Promise<void> {
       delayMaxSec: schema.agentProfile.delayMaxSec,
     })
     .from(schema.agentProfile)
-    .where(eq(schema.agentProfile.organizationId, conv.organizationId))
+    // 024: un perfil por marca; se toma el de la marca de la conversación.
+    .where(
+      scoped(
+        schema.agentProfile.organizationId,
+        conv.organizationId,
+        eq(schema.agentProfile.brandId, conv.brandId)
+      )
+    )
     .limit(1);
   const profile = profileRows[0];
   if (!profile?.enabled) return;

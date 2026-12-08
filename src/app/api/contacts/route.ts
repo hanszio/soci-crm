@@ -1,4 +1,9 @@
 import { desc, eq, inArray, or, sql } from "drizzle-orm";
+import {
+  allowedBrandIds,
+  contactInBrands,
+  resolveBrandParam,
+} from "@/lib/auth/permissions";
 import { z } from "zod";
 import { apiError, parseBody, withAuth } from "@/lib/api";
 import { getDb, schema } from "@/lib/db";
@@ -6,6 +11,7 @@ import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
 import { normalizeMx } from "@/lib/meta/client";
 import { digitsOnly, normalizeText } from "@/lib/search";
+
 import { serializeContact } from "@/server/contacts";
 import { createLeadForContact } from "@/server/inbox/lead-activity";
 
@@ -27,10 +33,15 @@ export const GET = withAuth(async (session, req: Request) => {
   const includeArchived = url.searchParams.get("archived") === "true";
 
   const db = getDb();
+  // 023: un usuario limitado a ciertas marcas solo ve los contactos que tienen
+  // lead o conversación en ellas, y la etapa que ve es la de esas marcas.
+  const allowed = allowedBrandIds(session);
 
   // Etapa de cada contacto en una consulta aparte: una subconsulta
   // correlacionada aquí choca con el `id` de `lead` ("column reference id is
   // ambiguous"), y un join duplicaría contactos con más de un lead.
+  // Con varias marcas, el contacto tiene un lead por marca: manda el de
+  // actividad más reciente (el orden ascendente deja ganar al último).
   const leadStages = await db
     .select({
       contactId: schema.lead.contactId,
@@ -42,7 +53,16 @@ export const GET = withAuth(async (session, req: Request) => {
       schema.pipelineStage,
       eq(schema.pipelineStage.id, schema.lead.stageId)
     )
-    .where(scoped(schema.lead.organizationId, session.organizationId));
+    .where(
+      scoped(
+        schema.lead.organizationId,
+        session.organizationId,
+        allowed ? inArray(schema.lead.brandId, allowed) : undefined
+      )
+    )
+    .orderBy(
+      sql`coalesce(${schema.lead.lastActivityAt}, ${schema.lead.updatedAt}) asc`
+    );
   const stageByContact = new Map(
     leadStages.map((r) => [r.contactId, r.stageName])
   );
@@ -68,9 +88,10 @@ export const GET = withAuth(async (session, req: Request) => {
       : undefined;
 
   // El filtro de etapa se aplica ANTES del límite: si no, un contacto de la
-  // etapa buscada podría quedar fuera por el corte de 200.
+  // etapa buscada podría quedar fuera por el corte de 200. Se compara con la
+  // etapa que se muestra (la del lead más reciente), no con cualquiera.
   const stageContactIds = stage
-    ? leadStages.filter((r) => r.stageName === stage).map((r) => r.contactId)
+    ? [...stageByContact].filter(([, s]) => s === stage).map(([id]) => id)
     : null;
   if (stageContactIds?.length === 0) return Response.json({ contacts: [] });
 
@@ -82,7 +103,8 @@ export const GET = withAuth(async (session, req: Request) => {
         schema.contact.organizationId,
         session.organizationId,
         search,
-        stageContactIds ? inArray(schema.contact.id, stageContactIds) : undefined
+        stageContactIds ? inArray(schema.contact.id, stageContactIds) : undefined,
+        allowed ? contactInBrands(allowed) : undefined
       )
     )
     .orderBy(desc(schema.contact.updatedAt))
@@ -117,11 +139,20 @@ const createSchema = z.object({
   source: z.enum(["anuncio", "organico", "referido", "conocido", "otro"]).optional(),
   /** Etapa inicial del lead; si no viene, la primera abierta del tablero. */
   stageId: z.string().min(1).optional(),
+  /** 023: marca del lead que nace con el contacto; por defecto, la principal. */
+  brandId: z.string().trim().min(1).optional(),
 });
 
 export const POST = withAuth(async (session, req: Request) => {
   const body = await parseBody(req, createSchema);
   if (!body.ok) return body.response;
+
+  // 023 — La marca se valida ANTES de crear el contacto: una marca ajena (o
+  // que el usuario no ve) no debe dejar un contacto huérfano sin lead. Sin
+  // marca, la por defecto (o la única que el usuario ve).
+  const { id: brandId } = await resolveBrandParam(session, body.data.brandId, {
+    fallback: true,
+  });
 
   const db = getDb();
   // 003: la identidad WhatsApp se deriva del teléfono normalizado.
@@ -159,6 +190,7 @@ export const POST = withAuth(async (session, req: Request) => {
   const lead = await createLeadForContact({
     organizationId: session.organizationId,
     contactId: inserted[0].id,
+    brandId,
     stageId: body.data.stageId,
     source: "dueno",
     actorUserId: session.userId,

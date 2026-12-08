@@ -5,6 +5,12 @@ import { Search, Sparkles, UserRound, X } from "lucide-react";
 import type { ConversationDto } from "@/lib/types";
 import { CHANNEL_LABEL, type Channel } from "@/lib/channels";
 import { ChannelBadge } from "@/components/channel-badge";
+import { BrandChip, HouseBadge } from "@/components/brand-chip";
+import {
+  BrandFilter,
+  useBrandFilter,
+  type BrandDto,
+} from "@/components/brand-picker";
 import { matchesQuery } from "@/lib/search";
 import { cn } from "@/lib/utils";
 import { ContactAvatar } from "@/components/avatar";
@@ -62,6 +68,7 @@ function EmptyState({ onSeeded }: { onSeeded: () => void }) {
 export function ConversationList({
   conversations: conversationsProp,
   channels,
+  brands,
   selectedId,
   onSelect,
   onSeeded,
@@ -69,12 +76,14 @@ export function ConversationList({
   conversations: ConversationDto[] | null;
   /** Canales encendidos en esta instancia (ADR-001). */
   channels: readonly Channel[];
+  /** 023: marcas visibles; con una sola (o cargando) no se pinta nada. */
+  brands: BrandDto[] | null;
   selectedId: string | null;
   onSelect: (id: string) => void;
   onSeeded: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<"all" | "unread">("all");
+  const [filter, setFilter] = useState<"all" | "unread" | "spam">("all");
   const [stage, setStage] = useState<string>("all");
   const [inbox, setInbox] = useState<Channel | "all">("all");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -92,18 +101,23 @@ export function ConversationList({
   }, []);
 
   const loading = conversationsProp === null;
-  const conversations = conversationsProp ?? [];
+  const all = conversationsProp ?? [];
+  const multiBrand = (brands?.length ?? 0) > 1;
+  const brandFilter = useBrandFilter(brands);
+  const conversations = all.filter((c) => brandFilter.visible(c.brand?.id));
   // Solo NOMBRE y TELÉFONO, como cualquier filtro de contactos. Antes también
   // miraba el preview, y como el agente nombra al dueño en sus propios
   // mensajes, buscar ese nombre devolvía media bandeja. Encima era una
   // búsqueda de mensajes a medias: solo el último de cada hilo, no el historial.
-  const searched = conversations.filter(
-    (c) =>
-      matchesQuery(query, {
-        text: [c.contact.name],
-        phone: c.contact.phone,
-      }) && (stage === "all" || c.stageName === stage)
-  );
+  const matches = (c: ConversationDto) =>
+    matchesQuery(query, {
+      text: [c.contact.name],
+      phone: c.contact.phone,
+    }) && (stage === "all" || c.stageName === stage);
+  // 020: la publicidad no se mezcla con la bandeja normal ni suma a sus
+  // contadores; vive aparte en su propio filtro.
+  const searched = conversations.filter((c) => !c.spamAt && matches(c));
+  const spamSearched = conversations.filter((c) => c.spamAt && matches(c));
   // La bandeja elegida es el filtro de AFUERA: "Todas" y "No leídas" cuentan
   // dentro de ella, no sobre la suma de los dos canales.
   const inInbox =
@@ -111,8 +125,20 @@ export function ConversationList({
   const inboxCount = (ch: Channel) =>
     searched.filter((c) => c.channel === ch).length;
   const unreadCount = inInbox.filter((c) => c.unreadCount > 0).length;
+  const spamInInbox =
+    inbox === "all"
+      ? spamSearched
+      : spamSearched.filter((c) => c.channel === inbox);
+  const totalSpam = conversations.filter((c) => c.spamAt).length;
+  // Si ya no queda publicidad (p. ej. tras «No es publicidad»), el filtro
+  // vuelve solo a «Todas» en vez de dejar una lista vacía sin salida.
+  const activeFilter = filter === "spam" && totalSpam === 0 ? "all" : filter;
   const visible =
-    filter === "unread" ? inInbox.filter((c) => c.unreadCount > 0) : inInbox;
+    activeFilter === "spam"
+      ? spamInInbox
+      : activeFilter === "unread"
+        ? inInbox.filter((c) => c.unreadCount > 0)
+        : inInbox;
   // Con un solo canal encendido no hay bandejas que distinguir: ni marca en
   // los renglones ni filtro. La pantalla queda exactamente como antes de 014.
   const multiChannel = channels.length > 1;
@@ -134,7 +160,9 @@ export function ConversationList({
       <header className="border-b px-4 pb-3 pt-4">
         <div className="mb-3 flex items-center gap-2">
           <h2 className="text-[17px] font-bold tracking-tight">Bandeja</h2>
-          <span className="font-mono text-[12px] text-text-3">{conversations.length}</span>
+          <span className="font-mono text-[12px] text-text-3">
+            {conversations.length - totalSpam}
+          </span>
           {multiChannel && (
             <div className="ml-auto flex items-center gap-1">
               {channels.map((ch) => {
@@ -188,6 +216,14 @@ export function ConversationList({
             </button>
           )}
         </div>
+        {multiBrand && brands && (
+          <BrandFilter
+            brands={brands}
+            selected={brandFilter.selected}
+            onToggle={brandFilter.toggle}
+            className="mt-2.5"
+          />
+        )}
       </header>
 
       <div className="flex items-center gap-1.5 border-b px-4 py-2.5">
@@ -195,14 +231,19 @@ export function ConversationList({
           [
             { id: "all", label: "Todas", count: inInbox.length },
             { id: "unread", label: "No leídas", count: unreadCount },
-          ] as const
+            // Solo aparece si hay al menos una conversación de publicidad.
+            ...(totalSpam > 0
+              ? [{ id: "spam", label: "Publicidad", count: spamInInbox.length }]
+              : []),
+          ] as { id: "all" | "unread" | "spam"; label: string; count: number }[]
         ).map((f) => (
           <button
             key={f.id}
+            data-testid={f.id === "spam" ? "filter-spam" : `filter-${f.id}`}
             onClick={() => setFilter(f.id)}
             className={cn(
               "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-[5px] text-[12.5px] font-semibold transition-colors",
-              filter === f.id
+              activeFilter === f.id
                 ? "border-brand bg-brand text-brand-fg"
                 : "border-border-strong bg-background text-text-2 hover:border-text-3"
             )}
@@ -211,7 +252,7 @@ export function ConversationList({
             <span
               className={cn(
                 "rounded-full px-1.5 text-[11px]",
-                filter === f.id ? "bg-brand-veil" : "bg-secondary text-text-3"
+                activeFilter === f.id ? "bg-brand-veil" : "bg-secondary text-text-3"
               )}
             >
               {f.count}
@@ -244,7 +285,7 @@ export function ConversationList({
       <div className="flex-1 overflow-y-auto">
         {loading ? (
           <p className="p-6 text-center text-xs text-text-3">Cargando…</p>
-        ) : conversations.length === 0 ? (
+        ) : all.length === 0 ? (
           <EmptyState onSeeded={onSeeded} />
         ) : visible.length === 0 ? (
           <p className="p-6 text-center text-xs text-text-3">
@@ -311,6 +352,9 @@ export function ConversationList({
                         )}
                       </span>
                       <span className="mt-1.5 flex items-center gap-1.5">
+                        {multiBrand && (
+                          <BrandChip brand={c.brand} className="shrink-0" />
+                        )}
                         {c.stageName && (
                           <span className="inline-flex items-center gap-1.5 rounded-full border border-border-strong bg-background px-2 py-0.5 text-[11px] font-medium text-text-2">
                             <span
@@ -322,6 +366,8 @@ export function ConversationList({
                             {c.stageName}
                           </span>
                         )}
+                        {/* 10c: tiene trato en otra marca de la empresa. */}
+                        <HouseBadge house={c.house} />
                         {c.handoffAt && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-warning-soft bg-warning-tint px-2 py-0.5 text-[11px] text-warning-text">
                             <UserRound className="h-3 w-3" strokeWidth={1.7} />

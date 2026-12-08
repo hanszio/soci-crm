@@ -1,5 +1,6 @@
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
+import type { Audience } from "@/lib/db/schema";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
 import { moveLeadToStage as moveLeadThroughHistory } from "@/server/leads/stage-history";
@@ -8,31 +9,61 @@ import { enqueue } from "@/server/jobs/queue";
 import { publish } from "@/server/events/bus";
 import { isWindowOpen } from "@/server/inbox/window";
 import { SendError, sendMediaMessage, sendText } from "@/server/inbox/send";
+import { bubblesFor, queueFollowUps } from "@/server/jobs/bubbles";
+import { polishWording, wantsVoseo } from "@/server/ai/wording";
 import { getSendableItem, listActiveItems, readItemFile } from "@/server/catalog/items";
+import { jevEnabled } from "@/server/jev/flag";
+import { decideTurn, markDecision } from "@/server/jev/decide";
+import { isCourtesyPlan, type Plan } from "@/server/jev/route";
+import { loadSay, type Say } from "@/server/replies/bank";
+import { getBranding } from "@/server/branding";
+import { getDefaultBrand } from "@/server/brands";
+import {
+  getHouseProfile,
+  getHouseRecognition,
+  knownCustomerFor,
+  type KnownCustomer,
+} from "@/server/contacts/house-profile";
 import {
   agentActionSchema,
   degradeAction,
   resolveStage,
   type AgentActionType,
 } from "@/server/ai/actions";
-import { matchesHandoffIntent } from "@/server/ai/handoff";
-import { buildAgentSystemPrompt } from "@/server/ai/prompts";
+import { applyHandoff, matchesHandoffIntent } from "@/server/ai/handoff";
+import { buildAgentSystemPrompt, renderBusinessHours, renderKb } from "@/server/ai/prompts";
+import { renderCatalog, renderCatalogContent } from "@/server/catalog/prompt";
+import { rankFichas } from "@/server/knowledge/fichas";
+import { gradePassages, MAX_EVIDENCE, MAX_GRADED, selectEvidence, summarizeGrades } from "@/server/knowledge/grade";
+import { buildRetrievalContext, buildRetrievalQuery, retrieve, type Passage } from "@/server/knowledge/retrieve";
+import { atribucionEnabled } from "@/server/attribution/flag";
+import { getAttributionForConversation } from "@/server/attribution/store";
+import { VERIFY_APPLIES, verifyReply } from "@/server/knowledge/verify";
+import { MAX_FICHAS } from "@/server/jev/questions";
 import { agendaEnabled } from "@/server/agenda/flag";
 import { bookSlot, offerSlots } from "@/server/agenda/agent";
 import { getOffers } from "@/server/agenda/offers";
 import { getSettings } from "@/server/agenda/settings";
 import { hasActiveBooking } from "@/server/agenda/service";
 import {
-  AFTER_BOOKING_FAREWELL,
-  CALL_OFFER_INTRO,
   decideEscalation,
   ensureGreeting,
   looksLikeInventedSlots,
-  pickGreeting,
+  pickGreetingFor,
   nextProviderRetry,
-  PROVIDER_DOWN_REPLY,
   stripSlotSentences,
 } from "@/server/ai/policy";
+import { normalizeLanguages } from "@/lib/languages";
+import { resolveLanguage } from "@/server/ai/language";
+import { logGuardEvent } from "@/server/guard/log";
+import {
+  AGENDA_REMINDERS,
+  authoredText,
+  buildOutboundContext,
+  reviewAuthoredAction,
+  shouldDiscardStale,
+  restrictToOperations,
+} from "@/server/ai/turn-guard";
 
 /**
  * Turno del agente (FR-021..FR-025).
@@ -50,6 +81,14 @@ const globalForAgent = globalThis as unknown as { __agentRunning?: RunningMap };
 function runningMap(): RunningMap {
   if (!globalForAgent.__agentRunning) globalForAgent.__agentRunning = new Map();
   return globalForAgent.__agentRunning;
+}
+
+/** 020 — Descartes seguidos por turno viejo, por conversación (FR-17). */
+const globalForStale = globalThis as unknown as { __agentStaleDiscards?: Map<string, number> };
+
+function staleDiscards(): Map<string, number> {
+  if (!globalForStale.__agentStaleDiscards) globalForStale.__agentStaleDiscards = new Map();
+  return globalForStale.__agentStaleDiscards;
 }
 
 /**
@@ -90,12 +129,25 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   const organizationId = conversation.organizationId;
 
   // Condiciones de silencio: handoff activo o IA apagada en la conversación.
-  if (conversation.handoffAt || !conversation.aiEnabled) return;
+  if (!conversation.aiEnabled) return;
+  // Tras agendar la conversación es del equipo; lo único que el agente puede
+  // seguir haciendo es contestar una cortesía ("gracias" → "con gusto"), y
+  // solo si Jev la reconoce con seguridad. Cualquier otro handoff es silencio.
+  const courtesyOnly =
+    Boolean(conversation.handoffAt) && conversation.handoffReason === "cita_agendada" && jevEnabled();
+  if (conversation.handoffAt && !courtesyOnly) return;
 
   const profileRows = await db
     .select()
     .from(schema.agentProfile)
-    .where(eq(schema.agentProfile.organizationId, organizationId))
+    // 024: un perfil por marca; se toma el de la marca de la conversación.
+    .where(
+      scoped(
+        schema.agentProfile.organizationId,
+        organizationId,
+        eq(schema.agentProfile.brandId, conversation.brandId)
+      )
+    )
     .limit(1);
   const profile = profileRows[0];
   if (!profile) return;
@@ -114,7 +166,68 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   if (!lastInbound) return;
   // Primer mensaje del agente: abre con uno de los saludos configurados.
   const firstTurn = !history.some((m) => m.direction === "out");
-  const greeting = firstTurn ? pickGreeting(profile.greeting) : null;
+  if (courtesyOnly && profile.jevMode !== "on") return;
+
+  // Cómo habla este negocio: sus variantes (o las de fábrica en su trato), sin
+  // repetir lo ya dicho en la conversación.
+  const outs = history.filter((m) => m.direction === "out" && m.text);
+  const usedTexts = outs.map((m) => m.text!);
+  // 023 — Todo lo que sabe el turno sale de la marca de la conversación.
+  const brandId = conversation.brandId;
+  const branding = await getBranding(organizationId, brandId).catch(() => null);
+  // 025 — Modo operaciones: el lead de esta marca tiene el servicio en curso.
+  // Mismo agente y tono, pero no vende ni agenda; atiende logística con el
+  // conocimiento operativo y deriva las incidencias a una persona.
+  const operations = await leadInOperation(organizationId, conversation.contactId, brandId).catch(() => false);
+  const audiences: Audience[] = operations ? ["operaciones", "ambos"] : ["ventas", "ambos"];
+  // 10c — Cliente de la casa: si ya tiene historia con otra marca, el prompt
+  // lo sabe (nombre, idioma, servicio en curso). Solo eso: el catálogo y el
+  // conocimiento siguen siendo los de esta marca. Un fallo deja el turno igual.
+  const knownCustomer = conversation.isTest
+    ? null
+    : await loadKnownCustomer(organizationId, conversation.contactId, brandId).catch(() => null);
+  const businessHours = branding
+    ? renderBusinessHours({
+        brandName: branding.name,
+        weeklyHours: branding.businessHours,
+        timezone: branding.timezone,
+      })
+    : null;
+
+  // 021 — En qué idioma se atiende este turno. El idioma es pegajoso: un «ok»
+  // no lo cambia; un mensaje claro en otro idioma sí, y queda en la conversación.
+  const languages = normalizeLanguages(profile.languages);
+  const primaryLanguage = languages[0]!;
+  const language = resolveLanguage({
+    text: lastInbound.text,
+    stored: conversation.language,
+    allowed: languages,
+  });
+  if (languages.length > 1 && language !== (conversation.language ?? primaryLanguage)) {
+    await db
+      .update(schema.conversation)
+      .set({ language })
+      .where(eq(schema.conversation.id, conversationId))
+      .catch((err) => console.warn(`[agente] no pude guardar el idioma: ${err}`));
+  }
+  const greeting = firstTurn
+    ? pickGreetingFor({
+        raw: profile.greeting,
+        language,
+        primary: primaryLanguage,
+        agent: profile.name,
+        business: branding?.name ?? profile.name,
+      })
+    : null;
+  const say = await loadSay({
+    organizationId,
+    brandId,
+    formality: profile.formality,
+    usedTexts,
+    slots: { agente: profile.name, negocio: branding?.name },
+    language,
+    primaryLanguage,
+  });
 
   // Ventana cerrada: el agente JAMÁS envía texto libre → handoff 'ventana'.
   if (!conversation.isTest && !isWindowOpen(conversation.lastInboundAt)) {
@@ -122,18 +235,19 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     return;
   }
 
-  const agenda = agendaEnabled();
+  const agenda = agendaEnabled() && !operations;
 
   // Patrón de respaldo ANTES del LLM (FR-022). Con la política `cita`, pedir
   // un humano se convierte en ofrecer una llamada agendada: el dueño no vive
   // en el dashboard, y un handoff mudo se ve como "no me respondieron".
-  if (lastInbound.text && matchesHandoffIntent(lastInbound.text)) {
+  if (!courtesyOnly && lastInbound.text && matchesHandoffIntent(lastInbound.text)) {
     const decision = decideEscalation({
       mode: profile.escalationMode,
       agenda,
       hasActiveBooking: await hasActiveBooking(
         organizationId,
-        conversation.contactId
+        conversation.contactId,
+        brandId
       ).catch(() => false),
       reason: null,
     });
@@ -142,7 +256,8 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         const turn = await offerSlots({
           organizationId,
           conversationId,
-          intro: CALL_OFFER_INTRO,
+          intro: say("ofrecer_llamada"),
+          say,
         });
         await deliverReply(conversation, turn.text);
         return;
@@ -151,7 +266,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       }
     }
     try {
-      await deliverReply(conversation, HANDOFF_FAREWELL);
+      await deliverReply(conversation, say("pasar_a_asesor"));
     } catch (err) {
       console.error("[agente] no se pudo enviar la despedida del handoff:", err);
     }
@@ -162,12 +277,36 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   const kb = await db
     .select()
     .from(schema.kbEntry)
-    .where(eq(schema.kbEntry.organizationId, organizationId))
+    .where(
+      scoped(
+        schema.kbEntry.organizationId,
+        organizationId,
+        or(eq(schema.kbEntry.brandId, brandId), isNull(schema.kbEntry.brandId)),
+        inArray(schema.kbEntry.audience, audiences)
+      )
+    )
     .orderBy(asc(schema.kbEntry.createdAt));
-  const catalog = await listActiveItems(organizationId).catch((err) => {
-    console.warn(`[agente] no pude leer el catálogo: ${err}`);
-    return [];
-  });
+  // 025: con el servicio en curso no hay catálogo de ventas.
+  const catalog = operations
+    ? []
+    : await listActiveItems(organizationId, brandId).catch((err) => {
+        console.warn(`[agente] no pude leer el catálogo: ${err}`);
+        return [];
+      });
+  // Archivos que ya salieron en esta conversación (para no repetirlos).
+  const sentFileNames = new Set<string>();
+  if (catalog.length > 0) {
+    try {
+      const sent = await db
+        .select({ fileName: schema.mediaAsset.fileName })
+        .from(schema.message)
+        .innerJoin(schema.mediaAsset, eq(schema.mediaAsset.id, schema.message.mediaAssetId))
+        .where(eq(schema.message.conversationId, conversationId));
+      for (const r of sent) if (r.fileName) sentFileNames.add(r.fileName);
+    } catch (err) {
+      console.warn(`[agente] no pude leer los archivos enviados: ${err}`);
+    }
+  }
   const stages = await db
     .select({ id: schema.pipelineStage.id, name: schema.pipelineStage.name })
     .from(schema.pipelineStage)
@@ -183,7 +322,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   if (agenda) {
     try {
       const [settings, current] = await Promise.all([
-        getSettings(organizationId),
+        getSettings(organizationId, brandId),
         getOffers(organizationId, conversationId),
       ]);
       offers = current;
@@ -194,67 +333,295 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       console.warn(`[agente] no pude leer la oferta vigente: ${err}`);
     }
   }
-  const messages: ChatMessage[] = [
-    {
-      role: "system",
-      content: buildAgentSystemPrompt({
-        profile,
-        kb,
-        stages,
-        agenda,
-        offers,
-        now,
-        modalities,
-        address,
-        firstTurn,
-        greeting,
-        catalog,
-      }),
-    },
-    ...history
-      .filter((m) => m.text)
-      .map((m) => ({
-        role: m.direction === "in" ? ("user" as const) : ("assistant" as const),
-        content: m.text!,
-      })),
-  ];
+  // 023 — Con varias marcas, la dirección de la marca vale aunque no haya agenda.
+  const brandAddress = branding?.multiBrand ? branding.address : null;
+  address = address ?? brandAddress;
+  // Lo dicho hasta ahora, sin el mensaje que se está contestando.
+  const convo = history
+    .filter((m) => m.text && m.id !== lastInbound.id)
+    .map((m) => ({
+      from: m.direction === "in" ? ("cliente" as const) : ("asistente" as const),
+      text: m.text!,
+    }));
 
-  const result = await chatJson(agentActionSchema(agenda), messages, {
-    organizationId,
-    kind: "chat",
-  });
-  if (!result.ok) {
-    if (result.error === "not_configured") return;
-    console.error(`[agente] fallo del proveedor (raw): ${result.detail}`);
-    // Un hipo del proveedor no puede dejar al cliente sin respuesta ni pausar
-    // la IA para siempre: se reintenta el turno con espera creciente y solo
-    // al agotar los intentos se avisa al cliente y se escala.
-    const attempt = bumpRetry(conversationId);
-    const delay = nextProviderRetry(attempt);
-    if (delay !== null) {
-      console.warn(
-        `[agente] reintento ${attempt + 1} del turno en ${Math.round(delay / 1000)}s`
-      );
-      await enqueue({
+  // 019 — Qué se busca en el conocimiento por este mensaje (y con qué se
+  // ordenan las fichas que ve Jev).
+  const retrievalQuery = lastInbound.text ? buildRetrievalQuery(lastInbound.text, convo) : "";
+  // De qué anuncio llegó (016). Sin la bandera, o si la lectura falla, el
+  // turno es el de siempre.
+  let adHeadline: string | null = null;
+  if (atribucionEnabled() && !conversation.isTest) {
+    adHeadline = await getAttributionForConversation(organizationId, conversationId)
+      .then((row) => cleanAdHeadline(row?.headline))
+      .catch(() => null);
+  }
+  const retrievalContext = buildRetrievalContext(convo, adHeadline);
+
+  // 018 — Jev decide primero. En modo `on`, lo que alcanza su umbral sale por
+  // el carril directo (banco de respuestas, ficha, agenda, archivo) sin LLM;
+  // en `shadow` solo se registra. Si Jev falla o duda, el turno sigue igual
+  // que siempre.
+  let direct: AgentActionType | null = null;
+  let decisionId: string | null = null;
+  if (jevEnabled() && profile.jevMode !== "off" && lastInbound.text) {
+    const lastOut = outs[outs.length - 1]?.text ?? "";
+    const decided = await decideTurn({
+      organizationId,
+      conversationId,
+      agenda,
+      lastOutIsQuestion: /\?\s*$/.test(lastOut.trim()),
+      sentItemIds: catalog
+        .filter((it) => usedTexts.some((t) => t.includes(`[archivo: ${it.title}]`)) || sentFileNames.has(it.fileName))
+        .map((it) => it.id),
+      context: {
+        business: { name: branding?.name ?? "el negocio", agent: profile.name },
+        history: convo,
+        lastMessage: lastInbound.text,
+        offers,
+        // Con más fichas de las que Jev recibe, van las más parecidas al
+        // mensaje y no las primeras que se cargaron.
+        fichas: rankFichas(
+          kb
+            .filter((e) => e.kind === "qa" && e.question && e.answer)
+            .map((e) => ({ id: e.id, question: e.question!, answer: e.answer! })),
+          retrievalQuery,
+          MAX_FICHAS
+        ).map((f) => ({ id: f.id, question: f.question })),
+        files: catalog.map((it) => ({ id: it.id, title: it.title, when: it.description })),
+        modalities: modalities ?? [],
+      },
+    }).catch((err) => {
+      console.warn(`[jev] decisión falló: ${err}`);
+      return null;
+    });
+    if (decided) {
+      decisionId = decided.decisionId;
+      if (profile.jevMode === "on") {
+        direct = materializePlan(decided.plan, { say, kb, translated: language !== primaryLanguage });
+        if (courtesyOnly && !isCourtesyPlan(decided.plan)) direct = null;
+      }
+    }
+  }
+  // Con la cita ya agendada no hay turno de LLM: cortesía o silencio.
+  if (courtesyOnly && !direct) return;
+
+  let decidedAction: AgentActionType;
+  if (direct) {
+    decidedAction = direct;
+    await markDecision(decisionId, { applied: true });
+  } else {
+    // 019 — Lo que llega al LLM de los documentos. Con Jev, cada candidato se
+    // juzga: en `on` pasa solo la evidencia; en `shadow` se registra el juicio
+    // y pasan los candidatos sin filtrar. Sin Jev (o si falla), los primeros.
+    // Solo en este carril: un turno que Jev resuelve directo no busca nada.
+    // Sin documentos cargados la búsqueda devuelve vacío y el turno es el de
+    // siempre.
+    const candidates: Passage[] = retrievalQuery
+      ? await retrieve(organizationId, retrievalQuery, {
+          brandId,
+          limit: MAX_GRADED,
+          context: retrievalContext,
+          audience: operations ? "operaciones" : "ventas",
+        })
+      : [];
+    const jevActive = jevEnabled() && profile.jevMode !== "off";
+    let passages: Passage[] = candidates.slice(0, MAX_EVIDENCE);
+    let retrievalLog: Record<string, unknown> | null = null;
+    if (candidates.length > 0 && jevActive) {
+      const graded = await gradePassages({
         organizationId,
-        kind: "agent_turn",
-        conversationId,
-        runAt: new Date(Date.now() + delay),
+        query: retrievalQuery,
+        history: convo,
+        passages: candidates,
+      }).catch((err) => {
+        console.warn(`[conocimiento] el juicio de fragmentos falló: ${err}`);
+        return [];
       });
+      if (graded.length > 0) {
+        if (profile.jevMode === "on") passages = selectEvidence(graded);
+        retrievalLog = {
+          query: retrievalQuery.slice(0, 300),
+          candidates: summarizeGrades(graded),
+          used: passages.map((p) => p.id),
+        };
+      }
+    }
+
+    const messages: ChatMessage[] = [
+      {
+        role: "system",
+        content: buildAgentSystemPrompt({
+          profile,
+          kb,
+          stages,
+          agenda,
+          offers,
+          now,
+          modalities,
+          address,
+          firstTurn,
+          greeting,
+          catalog,
+          passages,
+          language,
+          primaryLanguage,
+          adHeadline,
+          brandName: branding?.multiBrand ? branding.name : null,
+          operations,
+          knownCustomer,
+          businessHours: [brandAddress ? `Dirección de ${branding!.name}: ${brandAddress}` : null, businessHours]
+            .filter(Boolean)
+            .join("\n"),
+        }),
+      },
+      ...history
+        .filter((m) => m.text)
+        .map((m) => ({
+          role: m.direction === "in" ? ("user" as const) : ("assistant" as const),
+          content: m.text!,
+        })),
+    ];
+    const result = await chatJson(agentActionSchema(agenda), messages, {
+      organizationId,
+      kind: "chat",
+      // Lo que escribió es lo que quería decirle al cliente: sale como reply y
+      // pasa por las mismas revisiones (guard de salida, verificación).
+      proseFallback: (prose) => ({ action: "reply", text: prose }),
+    });
+    if (!result.ok) {
+      if (result.error === "not_configured") return;
+      console.error(`[agente] fallo del proveedor (raw): ${result.detail}`);
+      // Un hipo del proveedor no puede dejar al cliente sin respuesta ni pausar
+      // la IA para siempre: se reintenta el turno con espera creciente y solo
+      // al agotar los intentos se avisa al cliente y se escala.
+      const attempt = bumpRetry(conversationId);
+      const delay = nextProviderRetry(attempt);
+      if (delay !== null) {
+        console.warn(
+          `[agente] reintento ${attempt + 1} del turno en ${Math.round(delay / 1000)}s`
+        );
+        await enqueue({
+          organizationId,
+          kind: "agent_turn",
+          conversationId,
+          runAt: new Date(Date.now() + delay),
+        });
+        return;
+      }
+      clearRetry(conversationId);
+      try {
+        await deliverReply(conversation, say("espera"));
+      } catch (err) {
+        console.error("[agente] no pude avisar la caída del proveedor:", err);
+      }
+      await applyHandoff(conversationId, organizationId, "error");
       return;
     }
     clearRetry(conversationId);
-    try {
-      await deliverReply(conversation, PROVIDER_DOWN_REPLY);
-    } catch (err) {
-      console.error("[agente] no pude avisar la caída del proveedor:", err);
-    }
-    await applyHandoff(conversationId, organizationId, "error");
-    return;
-  }
-  clearRetry(conversationId);
+    decidedAction = result.data;
+    const knowledge = buildKnowledge({
+      businessName: branding?.name ?? "",
+      agentName: profile.name,
+      instructions: profile.instructions,
+      kb,
+      catalog,
+      passages,
+      address,
+      businessHours,
+      offers,
+      now,
+    });
 
-  let action: AgentActionType = withGreeting(result.data, greeting);
+    // 020 — Revisión determinista de lo que redactó el modelo, antes de Jev:
+    // una respuesta descartada por una regla no llega a Jev. Un error aquí
+    // jamás tumba el turno: sigue como si la regla no existiera.
+    let guardFallback = false;
+    try {
+      const mode = profile.guardMode;
+      if ((mode === "shadow" || mode === "on") && authoredText(decidedAction) !== null) {
+        const activeBooking = await hasActiveBooking(organizationId, conversation.contactId, brandId).catch(() => false);
+        const customerTexts = history.filter((m) => m.direction === "in" && m.text).map((m) => m.text!);
+        const review = await reviewAuthoredAction(decidedAction, {
+          mode,
+          contextFor: (candidate) =>
+            buildOutboundContext({
+              knowledge,
+              customerTexts,
+              action: candidate,
+              agenda,
+              reminders: AGENDA_REMINDERS,
+              hasActiveBooking: activeBooking,
+              allowedDomains: profile.allowedDomains,
+              maxChars: profile.maxReplyChars,
+            }),
+          // Una sola nueva redacción, sin el ciclo de reintentos del proveedor.
+          redraft: async (note) => {
+            const again = await chatJson(
+              agentActionSchema(agenda),
+              [...messages, { role: "system", content: note }],
+              { organizationId, kind: "chat" }
+            );
+            return again.ok ? again.data : null;
+          },
+          log: (event) =>
+            logGuardEvent({
+              organizationId,
+              conversationId,
+              kind: "output",
+              rule: event.rule,
+              applied: event.applied,
+              ...(event.detail ? { detail: event.detail } : {}),
+            }),
+          safeText: () => say("respuesta_segura"),
+        });
+        decidedAction = review.action;
+        guardFallback = review.fallback;
+      }
+    } catch (err) {
+      console.warn(`[guard] la revisión de salida falló: ${err instanceof Error ? err.name : "error"}`);
+    }
+
+    // 019 — Jev revisa la respuesta redactada: si afirma un dato del negocio
+    // que no está en lo que se le entregó, no se envía. Solo respuestas de
+    // texto; las demás acciones tienen sus propios guardarraíles.
+    if (jevActive && !guardFallback && decidedAction.action === "reply" && lastInbound.text) {
+      const verification = await verifyReply({
+        organizationId,
+        knowledge,
+        question: lastInbound.text,
+        reply: decidedAction.text,
+      }).catch(() => null);
+      if (verification) {
+        const applied = verification.blocked && VERIFY_APPLIES && profile.jevMode === "on";
+        retrievalLog = {
+          ...(retrievalLog ?? {}),
+          verify: { unsupported: Number(verification.unsupported.toFixed(3)), blocked: verification.blocked, applied },
+        };
+        if (applied) {
+          console.warn(`[conocimiento] respuesta sin respaldo (${verification.unsupported.toFixed(2)}); sale la frase de confirmar`);
+          decidedAction = { action: "reply", text: say("confirmar_dato") };
+        }
+      }
+    }
+    await markDecision(decisionId, {
+      llmAction: result.data.action,
+      ...(retrievalLog ? { retrieval: retrievalLog } : {}),
+    });
+  }
+
+  // Redacción: español neutro y sin palabras de otro idioma. Determinista,
+  // después del modelo y de las revisiones; solo cambia palabras sueltas.
+  decidedAction = mapActionText(decidedAction, (text) =>
+    polishWording(text, { language, formality: profile.formality, voseo: wantsVoseo(profile) })
+  );
+  let action: AgentActionType = withGreeting(decidedAction, greeting);
+  if (operations) {
+    action = restrictToOperations(action);
+    // Pasar a una persona sin decir nada se ve como «no me respondieron».
+    if (action.action === "handoff" && !action.farewell) {
+      action = { ...action, farewell: say("pasar_a_asesor") };
+    }
+  }
 
   // Política de cierre: el modelo quiere escalar, pero con `cita` eso se
   // convierte en ofrecer una llamada, salvo que ya haya cita o el motivo sea
@@ -265,22 +632,67 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       agenda,
       hasActiveBooking: await hasActiveBooking(
         organizationId,
-        conversation.contactId
+        conversation.contactId,
+        brandId
       ).catch(() => false),
       reason: action.reason ?? null,
     });
     if (decision.kind === "offer_call") {
-      action = { action: "offer_slots", reply: CALL_OFFER_INTRO };
+      action = { action: "offer_slots", reply: say("ofrecer_llamada") };
     }
   }
 
   // Guardarraíl: el modelo escribió horarios él mismo (copiados del historial
   // o inventados). Se convierte en una oferta real; lo demás del texto queda
   // como introducción.
-  if (agenda && action.action === "reply" && looksLikeInventedSlots(action.text)) {
+  if (!direct && agenda && action.action === "reply" && looksLikeInventedSlots(action.text)) {
     console.warn(`[agente] el modelo redactó horarios; se re-ofrece con los reales`);
     const intro = stripSlotSentences(action.text);
     action = { action: "offer_slots", reply: intro || undefined };
+  }
+
+  // 020 — Turno fresco (FR-16, FR-17): si entró un mensaje mientras el modelo
+  // redactaba, lo redactado ya no contesta a la conversación. Se descarta sin
+  // efectos y se reprograma ya; nada con efecto ocurre antes de este punto.
+  // Con 2 descartes seguidos se entrega igual. No aplica al Laboratorio.
+  if (!conversation.isTest) {
+    try {
+      const newer = await db
+        .select({ id: schema.message.id })
+        .from(schema.message)
+        .where(
+          scoped(
+            schema.message.organizationId,
+            organizationId,
+            eq(schema.message.conversationId, conversationId),
+            eq(schema.message.direction, "in"),
+            gt(schema.message.createdAt, lastInbound.createdAt),
+            ne(schema.message.id, lastInbound.id)
+          )
+        )
+        .limit(1);
+      const discards = staleDiscards().get(conversationId) ?? 0;
+      if (shouldDiscardStale({ hasNewerInbound: newer.length > 0, discards, isTest: conversation.isTest })) {
+        // El trabajo en curso ya está `running`: este `queued` es otra fila y
+        // el poller lo toma en su siguiente vuelta (o lo pospone si sigue
+        // ocupado), así que el mensaje nuevo siempre recibe su turno.
+        await enqueue({ organizationId, kind: "agent_turn", conversationId, runAt: new Date() });
+        const { kick } = await import("@/server/jobs/poller");
+        kick();
+        staleDiscards().set(conversationId, discards + 1);
+        await logGuardEvent({
+          organizationId,
+          conversationId,
+          kind: "stale",
+          applied: true,
+          detail: { discards: discards + 1 },
+        });
+        return;
+      }
+      staleDiscards().delete(conversationId);
+    } catch (err) {
+      console.warn(`[guard] la comprobación de turno fresco falló: ${err instanceof Error ? err.name : "error"}`);
+    }
   }
 
   // 015 — Agenda. Un fallo del motor degrada el turno (el agente responde sin
@@ -296,6 +708,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
                 organizationId,
                 conversationId,
                 intro: action.reply,
+                say,
               })
             : await bookSlot({
                 organizationId,
@@ -303,11 +716,12 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
                 startUtc: action.startUtc,
                 confirmation: action.reply,
                 modality: action.modality,
+                say,
               });
         const booked = action.action === "book_slot" && turn.ok;
         await deliverReply(
           conversation,
-          booked ? `${turn.text}\n${AFTER_BOOKING_FAREWELL}` : turn.text
+          booked ? `${turn.text}\n${say("cita_cierre")}` : turn.text
         );
         if (booked) {
           // La cita es el cierre: de aquí en adelante habla el equipo. El lead
@@ -331,7 +745,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   // activo; si no, se degrada a texto. El sandbox del Laboratorio no manda
   // nada: registra "[archivo: título]" en la conversación de prueba.
   if (action.action === "send_product") {
-    const item = await getSendableItem(organizationId, action.itemId);
+    const item = await getSendableItem(organizationId, action.itemId, brandId);
     if (!item) {
       console.warn(`[agente] send_product con id inválido: ${action.itemId}`);
       action = degradeAction(action);
@@ -366,13 +780,18 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     if (!stage) {
       action = degradeAction(action);
     } else {
-      await moveLeadToStage(organizationId, conversation.contactId, stage.id);
+      await moveLeadToStage(
+        organizationId,
+        conversation.contactId,
+        conversation.brandId,
+        stage.id
+      );
       publish(organizationId, {
         type: "conversation.updated",
         data: { conversation: { id: conversationId } },
       });
       if (action.reply) {
-        await deliverReply(conversation, action.reply);
+        await deliverReply(conversation, action.reply, { split: true });
       }
       return;
     }
@@ -382,11 +801,11 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     case "none":
       return;
     case "reply":
-      await deliverReply(conversation, action.text);
+      await deliverReply(conversation, action.text, { split: true });
       return;
     case "update_lead": {
       await appendLeadNote(organizationId, conversation.contactId, action.note);
-      if (action.reply) await deliverReply(conversation, action.reply);
+      if (action.reply) await deliverReply(conversation, action.reply, { split: true });
       return;
     }
     case "handoff": {
@@ -414,32 +833,59 @@ export function formatNow(date: Date, timezone: string): string {
   return `${text} (${timezone})`;
 }
 
-/** Texto fijo al escalar por la regex de respaldo (sin pasar por el modelo). */
-const HANDOFF_FAREWELL = "Claro, te paso con un asesor ahora mismo. En un momento te atiende.";
 
 type Conversation = typeof schema.conversation.$inferSelect;
+
+/** El título de un anuncio es texto de fuera: una línea, corta, sin comillas que rompan el prompt. */
+export function cleanAdHeadline(raw: string | null | undefined): string | null {
+  const clean = (raw ?? "").replace(/[\r\n«»"`]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+  return clean.length >= 3 ? clean : null;
+}
 
 /** Entrega la respuesta: envío real o persistencia sandbox (is_test). */
 async function deliverReply(
   conversation: Conversation,
-  text: string
+  text: string,
+  opts: { split?: boolean } = {}
 ): Promise<void> {
   if (conversation.isTest) {
     await persistTestOutbound(conversation, text);
     return;
   }
+  // 022: solo la respuesta conversacional se parte en mensajes. Lo que cierra
+  // un turno con efecto (traspaso, cita) sale entero y de una vez.
+  const [first = text, ...rest] = opts.split ? bubblesFor(text) : [text];
   try {
     await sendText({
       conversationId: conversation.id,
       organizationId: conversation.organizationId,
-      text,
+      text: first,
       aiGenerated: true,
     });
+    if (rest.length > 0) {
+      await queueFollowUps({
+        organizationId: conversation.organizationId,
+        conversationId: conversation.id,
+        rest,
+      }).catch((err) => {
+        // Sin cola no se pierde la respuesta: lo que falta sale junto.
+        console.warn(`[burbujas] no se pudo encolar; sale entero: ${err instanceof Error ? err.name : "error"}`);
+        return sendText({
+          conversationId: conversation.id,
+          organizationId: conversation.organizationId,
+          text: rest.join("\n\n"),
+          aiGenerated: true,
+        }).then(() => undefined);
+      });
+    }
   } catch (err) {
     if (err instanceof SendError && err.code === "window_closed") {
       await applyHandoff(conversation.id, conversation.organizationId, "ventana");
       return;
     }
+    // 020: la baja llegó con el turno ya en curso (o el contacto con baja
+    // mandó un adjunto sin texto). El agente calla; no es un fallo del turno.
+    if (err instanceof SendError && err.code === "opted_out") return;
     throw err;
   }
 }
@@ -467,6 +913,70 @@ async function persistTestOutbound(
     .where(eq(schema.conversation.id, conversation.id));
 }
 
+/**
+ * Convierte el plan de Jev en una acción del agente. Null ⇒ que responda el
+ * LLM (el plan era `llm`, o falta el dato para ejecutarlo).
+ */
+function materializePlan(
+  plan: Plan,
+  ctx: { say: Say; kb: (typeof schema.kbEntry.$inferSelect)[]; translated?: boolean }
+): AgentActionType | null {
+  switch (plan.type) {
+    case "llm":
+      return null;
+    case "bank":
+      return { action: "reply", text: ctx.say(plan.key) };
+    case "ficha": {
+      // 021 — la ficha está escrita en el idioma principal: en otro idioma la
+      // redacta el modelo (que la recibe en el conocimiento y la traduce).
+      if (ctx.translated) return null;
+      const entry = ctx.kb.find((e) => e.id === plan.fichaId);
+      return entry?.answer ? { action: "reply", text: entry.answer } : null;
+    }
+    case "offer":
+      return { action: "offer_slots", reply: ctx.say("ofrecer_horarios") };
+    case "book":
+      return {
+        action: "book_slot",
+        startUtc: plan.startUtc,
+        modality: (plan.modality ?? undefined) as "presencial" | "llamada" | "videollamada" | undefined,
+      };
+    case "send":
+      return { action: "send_product", itemId: plan.itemId, caption: ctx.say("pie_archivo") };
+    case "handoff":
+      return { action: "handoff", reason: plan.reason, farewell: ctx.say("pasar_a_asesor") };
+  }
+}
+
+/** Lo que se le entregó al modelo como conocimiento: lo revisan el guard de salida y Jev. */
+function buildKnowledge(input: {
+  businessName: string;
+  agentName: string;
+  instructions: string | null;
+  kb: (typeof schema.kbEntry.$inferSelect)[];
+  catalog: Parameters<typeof renderCatalog>[0];
+  passages: Passage[];
+  address: string | null;
+  businessHours: string | null;
+  offers: { label: string }[];
+  now: string | undefined;
+}): string {
+  return [
+    `Negocio: ${input.businessName}. Asistente: ${input.agentName}.`,
+    input.instructions ?? "",
+    renderKb(input.kb),
+    renderCatalogContent(input.catalog) ?? "",
+    renderCatalog(input.catalog) ?? "",
+    input.passages.map((p) => `[${p.title}]\n${p.text}`).join("\n\n"),
+    input.address ? `Dirección del local: ${input.address}` : "",
+    input.businessHours ?? "",
+    input.offers.length ? `Horarios ofrecidos: ${input.offers.map((o) => o.label).join("; ")}` : "",
+    input.now ? `Fecha y hora actual: ${input.now}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 /** Antepone el saludo del primer mensaje a lo que vaya a decir el agente. */
 function withGreeting(
   action: AgentActionType,
@@ -490,6 +1000,18 @@ function withGreeting(
   }
 }
 
+const TEXT_FIELDS = ["text", "reply", "caption", "farewell"] as const;
+
+/** Aplica `fn` a todo texto de la acción que le llega al cliente. */
+export function mapActionText(action: AgentActionType, fn: (text: string) => string): AgentActionType {
+  const out: Record<string, unknown> = { ...action };
+  for (const field of TEXT_FIELDS) {
+    const value = out[field];
+    if (typeof value === "string" && value.length > 0) out[field] = fn(value);
+  }
+  return out as AgentActionType;
+}
+
 /** Reintentos del turno por caída del proveedor, por conversación. */
 const providerRetries = new Map<string, number>();
 
@@ -503,32 +1025,62 @@ function clearRetry(conversationId: string): void {
   providerRetries.delete(conversationId);
 }
 
-export async function applyHandoff(
-  conversationId: string,
+// 020: `applyHandoff` vive en `handoff.ts` (la ingesta lo usa sin ciclo de imports).
+export { applyHandoff };
+
+/** 025 — ¿El lead del contacto en esta marca está en una etapa `operation`? */
+/** 10c — El cliente conocido de la conversación, o null si no lo es. */
+async function loadKnownCustomer(
   organizationId: string,
-  reason: "cliente" | "modelo" | "error" | "ventana" | "cita_agendada"
-): Promise<void> {
-  const db = getDb();
-  const updated = await db
-    .update(schema.conversation)
-    .set({ handoffAt: new Date(), handoffReason: reason, updatedAt: new Date() })
-    .where(eq(schema.conversation.id, conversationId))
-    .returning();
-  if (!updated[0]) return;
-  publish(organizationId, {
-    type: "conversation.updated",
-    data: {
-      conversation: { id: conversationId, handoffReason: reason },
-    },
+  contactId: string,
+  brandId: string
+): Promise<KnownCustomer | null> {
+  const profile = await getHouseProfile(organizationId, contactId);
+  if (!profile.leads.some((l) => l.brand.id !== brandId)) return null;
+  const [contact] = await getDb()
+    .select({ name: schema.contact.name })
+    .from(schema.contact)
+    .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
+    .limit(1);
+  return knownCustomerFor({
+    profile,
+    brandId,
+    contactName: contact?.name ?? null,
+    mode: await getHouseRecognition(organizationId),
   });
 }
 
+async function leadInOperation(
+  organizationId: string,
+  contactId: string,
+  brandId: string
+): Promise<boolean> {
+  const [row] = await getDb()
+    .select({ kind: schema.pipelineStage.kind })
+    .from(schema.lead)
+    .innerJoin(schema.pipelineStage, eq(schema.pipelineStage.id, schema.lead.stageId))
+    .where(
+      scoped(
+        schema.lead.organizationId,
+        organizationId,
+        eq(schema.lead.contactId, contactId),
+        eq(schema.lead.brandId, brandId)
+      )
+    )
+    .limit(1);
+  return row?.kind === "operation";
+}
+
+/** 023: mueve el lead del contacto EN LA MARCA de la conversación. */
 async function moveLeadToStage(
   organizationId: string,
   contactId: string,
+  conversationBrandId: string | null,
   stageId: string
 ): Promise<void> {
   const db = getDb();
+  const brandId =
+    conversationBrandId ?? (await getDefaultBrand(organizationId)).id;
   const rows = await db
     .select({ id: schema.lead.id })
     .from(schema.lead)
@@ -536,7 +1088,8 @@ async function moveLeadToStage(
       scoped(
         schema.lead.organizationId,
         organizationId,
-        eq(schema.lead.contactId, contactId)
+        eq(schema.lead.contactId, contactId),
+        eq(schema.lead.brandId, brandId)
       )
     )
     .limit(1);
@@ -564,10 +1117,18 @@ async function appendLeadNote(
   note: string
 ): Promise<void> {
   const db = getDb();
+  // La nota vive en el contacto (compartido entre marcas), no en el lead: se
+  // lee y escribe dentro de la empresa.
   const rows = await db
     .select({ id: schema.contact.id, notes: schema.contact.notes })
     .from(schema.contact)
-    .where(eq(schema.contact.id, contactId))
+    .where(
+      scoped(
+        schema.contact.organizationId,
+        organizationId,
+        eq(schema.contact.id, contactId)
+      )
+    )
     .limit(1);
   const contact = rows[0];
   if (!contact) return;

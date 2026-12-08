@@ -1,7 +1,10 @@
 import { and, eq } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { FB_PREFIX } from "@/server/inbox/identity";
-import { ingestInboundMessage } from "@/server/inbox/ingest";
+import {
+  brandOfCredentials,
+  ingestInboundMessage,
+} from "@/server/inbox/ingest";
 import {
   getMessengerCredentialsByAccountRef,
   getMessengerCredentialsByPageId,
@@ -254,6 +257,7 @@ async function ingestAll(
 
     await ingestInboundMessage({
       organizationId: creds.organizationId,
+      brandId: await brandOfCredentials(creds),
       identity: {
         identity,
         channel: "messenger",

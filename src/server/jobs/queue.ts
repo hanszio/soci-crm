@@ -14,7 +14,7 @@ import { newId } from "@/lib/db/ids";
  * un mensaje nuevo mueve el `run_at`, no apila turnos.
  */
 
-export type JobKind = "agent_turn" | "agent_typing";
+export type JobKind = "agent_turn" | "agent_typing" | "agent_bubble";
 
 export type ClaimedJob = {
   id: string;
@@ -23,6 +23,8 @@ export type ClaimedJob = {
   conversationId: string;
   attempts: number;
   maxAttempts: number;
+  /** Datos del trabajo (022: los mensajes pendientes de una respuesta). */
+  payload?: Record<string, unknown>;
 };
 
 export async function enqueue(input: {
@@ -31,6 +33,7 @@ export async function enqueue(input: {
   conversationId: string;
   runAt: Date;
   maxAttempts?: number;
+  payload?: Record<string, unknown>;
 }): Promise<void> {
   const db = getDb();
   await db
@@ -40,7 +43,7 @@ export async function enqueue(input: {
       organizationId: input.organizationId,
       kind: input.kind,
       conversationId: input.conversationId,
-      payload: {},
+      payload: input.payload ?? {},
       runAt: input.runAt,
       maxAttempts: input.maxAttempts ?? 3,
     })
@@ -48,7 +51,11 @@ export async function enqueue(input: {
       target: [schema.agentJob.kind, schema.agentJob.conversationId],
       targetWhere: sql`${schema.agentJob.status} = 'queued'`,
       // Un mensaje nuevo pospone el turno pendiente en vez de duplicarlo.
-      set: { runAt: input.runAt, updatedAt: new Date() },
+      set: {
+        runAt: input.runAt,
+        updatedAt: new Date(),
+        ...(input.payload ? { payload: input.payload } : {}),
+      },
     });
 }
 
@@ -89,7 +96,7 @@ export async function claim(limit: number, now = new Date()): Promise<ClaimedJob
       LIMIT ${limit}
       FOR UPDATE SKIP LOCKED
     )
-    RETURNING id, organization_id, kind, conversation_id, attempts, max_attempts
+    RETURNING id, organization_id, kind, conversation_id, attempts, max_attempts, payload
   `);
   return Array.from(rows as Iterable<Record<string, unknown>>).map((r) => ({
     id: String(r.id),
@@ -98,7 +105,21 @@ export async function claim(limit: number, now = new Date()): Promise<ClaimedJob
     conversationId: String(r.conversation_id),
     attempts: Number(r.attempts),
     maxAttempts: Number(r.max_attempts),
+    payload: parsePayload(r.payload),
   }));
+}
+
+function parsePayload(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === "object") return raw as Record<string, unknown>;
+  if (typeof raw === "string") {
+    try {
+      const v: unknown = JSON.parse(raw);
+      if (v && typeof v === "object") return v as Record<string, unknown>;
+    } catch {
+      // payload ilegible: se trata como vacío.
+    }
+  }
+  return {};
 }
 
 export async function complete(id: string): Promise<void> {

@@ -1,6 +1,7 @@
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
+import { eq } from "drizzle-orm";
 import {
   DEFAULT_CONNECTOR,
   isConnectorId,
@@ -20,7 +21,7 @@ import {
 } from "@/lib/agenda-modalities";
 
 /**
- * 015 — La configuración de la agenda del negocio (una por organización):
+ * 015 — La configuración de la agenda del negocio (una por marca, 023):
  * lectura con defaults y upsert normalizado.
  */
 
@@ -76,13 +77,20 @@ export const LIMITS = {
 } as const;
 
 export async function getSettings(
-  organizationId: string
+  organizationId: string,
+  brandId: string
 ): Promise<CalendarSettings> {
   const db = getDb();
   const rows = await db
     .select()
     .from(schema.calendarSettings)
-    .where(scoped(schema.calendarSettings.organizationId, organizationId))
+    .where(
+      scoped(
+        schema.calendarSettings.organizationId,
+        organizationId,
+        eq(schema.calendarSettings.brandId, brandId)
+      )
+    )
     .limit(1);
 
   const row = rows[0];
@@ -133,9 +141,10 @@ export type CalendarSettingsInput = Partial<
 
 export async function upsertSettings(
   organizationId: string,
+  brandId: string,
   input: CalendarSettingsInput
 ): Promise<CalendarSettings> {
-  const current = await getSettings(organizationId);
+  const current = await getSettings(organizationId, brandId);
 
   const timezone = input.timezone ?? current.timezone;
   // Una zona desconocida rompería el motor entero: se rechaza al guardar.
@@ -205,10 +214,11 @@ export async function upsertSettings(
     .values({
       id: newId("calendarSettings"),
       organizationId,
+      brandId,
       ...values,
     })
     .onConflictDoUpdate({
-      target: schema.calendarSettings.organizationId,
+      target: schema.calendarSettings.brandId,
       set: { ...values, updatedAt: new Date() },
     });
 

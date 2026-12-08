@@ -1,8 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, schema } from "@/lib/db";
+import { scoped } from "@/lib/db/tenant";
 import { apiError, parseBody } from "@/lib/api";
 import { requireBotKey, resolveInstanceOrg } from "@/server/bot/auth";
+import { getDefaultBrand } from "@/server/brands";
 import { publish } from "@/server/events/bus";
 import { moveLeadToStage } from "@/server/leads/stage-history";
 
@@ -35,11 +37,13 @@ export async function POST(req: Request) {
     .select({
       id: schema.conversation.id,
       contactId: schema.conversation.contactId,
+      brandId: schema.conversation.brandId,
     })
     .from(schema.conversation)
     .where(
-      and(
-        eq(schema.conversation.organizationId, organizationId),
+      scoped(
+        schema.conversation.organizationId,
+        organizationId,
         eq(schema.conversation.id, body.data.conversationId)
       )
     )
@@ -64,13 +68,17 @@ export async function POST(req: Request) {
       .from(schema.pipelineStage)
       .where(eq(schema.pipelineStage.organizationId, organizationId));
     const first = [...stages].sort((a, b) => a.position - b.position)[0];
+    // 023: el lead de la marca de esta conversación, no otro del contacto.
+    const brandId = conv.brandId ?? (await getDefaultBrand(organizationId)).id;
     const leadRows = await db
       .select({ id: schema.lead.id })
       .from(schema.lead)
       .where(
-        and(
-          eq(schema.lead.organizationId, organizationId),
-          eq(schema.lead.contactId, conv.contactId)
+        scoped(
+          schema.lead.organizationId,
+          organizationId,
+          eq(schema.lead.contactId, conv.contactId),
+          eq(schema.lead.brandId, brandId)
         )
       )
       .limit(1);

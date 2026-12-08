@@ -1,3 +1,4 @@
+import type { Lang } from "@/lib/languages";
 import type { AgentActionType } from "@/server/ai/actions";
 
 /**
@@ -19,9 +20,6 @@ export type EscalationDecision =
   | { kind: "handoff" }
   /** Proponer una llamada agendada con un asesor. */
   | { kind: "offer_call" };
-
-export const CALL_OFFER_INTRO =
-  "Claro, te agendo una llamada con un asesor. ¿Qué horario te acomoda?";
 
 /** Motivos que sí ameritan pausar aunque la política sea `cita`. */
 const ALWAYS_HANDOFF = /cancel|hostil|insult|agresi|amenaz|reclam/i;
@@ -50,14 +48,6 @@ export const PROVIDER_RETRY_DELAYS_MS = [30_000, 120_000, 300_000] as const;
 export function nextProviderRetry(attempt: number): number | null {
   return PROVIDER_RETRY_DELAYS_MS[attempt] ?? null;
 }
-
-/** Lo que se le dice al cliente cuando ya no hay más reintentos. */
-export const PROVIDER_DOWN_REPLY =
-  "Dame unos minutos y te confirmo por aquí.";
-
-/** Lo que se añade a la confirmación de una cita antes de que el agente se calle. */
-export const AFTER_BOOKING_FAREWELL =
-  "Cualquier cambio me escribes por aquí y el equipo te ayuda.";
 
 export function isHandoffAction(
   action: AgentActionType
@@ -112,6 +102,28 @@ export function pickGreeting(
   return all[Math.min(all.length - 1, Math.floor(rng() * all.length))] ?? null;
 }
 
+/**
+ * 021 — Saludo de fábrica para un idioma que no es el principal del negocio:
+ * el campo `greeting` está escrito en el principal y no se traduce solo.
+ */
+const GREETINGS: Record<Lang, string[]> = {
+  es: ["¡Hola! Soy {agente}, de {negocio}", "Hola, ¿qué tal? Te saluda {agente}, de {negocio}", "¡Hola! Te atiende {agente}, del equipo de {negocio}"],
+  en: ["Hi! I'm {agente} from {negocio}", "Hello! This is {agente} from {negocio}", "Hi there! {agente} here, from the {negocio} team"],
+  pt: ["Olá! Sou {agente}, da {negocio}", "Oi, tudo bem? Aqui é {agente}, da {negocio}", "Olá! Quem fala é {agente}, da equipe {negocio}"],
+};
+
+export function pickGreetingFor(
+  input: { raw: string | null | undefined; language: Lang; primary: Lang; agent: string; business: string },
+  rng: () => number = Math.random
+): string | null {
+  if (input.language === input.primary) return pickGreeting(input.raw, rng);
+  // Sin saludo configurado el negocio eligió no saludar: tampoco en otro idioma.
+  if (greetingVariants(input.raw).length === 0) return null;
+  const all = GREETINGS[input.language];
+  const chosen = all[Math.min(all.length - 1, Math.floor(rng() * all.length))]!;
+  return chosen.replace(/\{agente\}/g, input.agent).replace(/\{negocio\}/g, input.business);
+}
+
 function normalizeForCompare(s: string): string {
   return s
     .toLowerCase()
@@ -133,6 +145,6 @@ export function ensureGreeting(text: string, greeting: string | null): string {
   if (g && t.startsWith(g)) return text;
   // Si el modelo puso su propio "Hola" al inicio, se reemplaza esa primera
   // frase de saludo para no saludar dos veces.
-  const stripped = text.replace(/^\s*[¡!]?\s*(hola|buen[oa]s?(\s+d[ií]as|\s+tardes|\s+noches)?)[!.,:]*\s*/i, "");
+  const stripped = text.replace(/^\s*[¡!]?\s*(hola|buen[oa]s?(\s+d[ií]as|\s+tardes|\s+noches)?|hi(\s+there)?|hello|hey|good\s+(morning|afternoon|evening)|ol[aá]|oi|bo[am]\s+(dia|tarde|noite))[!.,:]*\s*/i, "");
   return `${greeting}\n${stripped.trim()}`.trim();
 }

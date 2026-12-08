@@ -285,6 +285,8 @@ Pendiente de esta fase: aviso al dueño por WhatsApp (exige plantilla aprobada p
 
 ---
 
+> **2026-10-02** — Plan nuevo en `specs/018-jev-perfil-negocio/plan.md`: Jev (TypeSafe) como decisor del turno en tres carriles + Perfil de negocio obligatorio (plantilla, compilador, onboarding) + banco de respuestas con variantes. Absorbe T2.1 (gate) y T3.5 (onboarding).
+
 ## Fase 2 — Seguridad del agente (3 días)
 
 Contratos: `src/server/ai/guard.ts` expone `sanitizeInbound(text): string`, `classifyTurn(input): Promise<{intent, onTopic, injectionRisk}>`; `src/server/ai/output-guard.ts` expone `checkOutbound(text, ctx): {ok, reason?, text}`. Solo **T2.1** toca `pipeline.ts` y `prompts.ts`; los demás entregan funciones puras + tests y T2.1 (o QA) las cablea.
@@ -394,6 +396,16 @@ Contratos:
 ---
 
 ## Fase 4 — Conocimiento documental / RAG (5 días)
+
+> **Estado (2026-11-04): primera entrega hecha en `specs/019-conocimiento-rag/`**
+> (rama `task/T4-rag-jev`, migración 0020). Lo entregado se aparta de los
+> contratos de abajo en tres puntos, con su porqué en `specs/019…/plan.md`:
+> (1) fuentes `text` y `url` (sitio completo con rastreador y guarda SSRF);
+> PDF e imagen como fuente siguen pendientes; (2) el índice es BM25 en memoria
+> por organización con embeddings opcionales en `real[]` fusionados por rango,
+> no `vector(1536)` + HNSW: funciona en cualquier Postgres y sin proveedor de
+> embeddings; (3) Jev juzga cada fragmento antes del LLM y verifica la
+> respuesta redactada. Medición en `pnpm rag:eval`.
 
 Contratos:
 

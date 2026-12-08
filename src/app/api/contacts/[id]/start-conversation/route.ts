@@ -3,11 +3,13 @@ import { z } from "zod";
 import { apiError, parseBody, withAuth } from "@/lib/api";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
+import { canSeeContact, resolveBrandParam } from "@/lib/auth/permissions";
 import { getContactById } from "@/server/contacts";
 import { getOrCreateConversation } from "@/server/inbox/ingest";
 import { SendError } from "@/server/inbox/send";
 import { isWindowOpen } from "@/server/inbox/window";
 import {
+  brandOfTemplate,
   sendTemplate,
   TemplateError,
   templateErrorStatus,
@@ -20,6 +22,8 @@ type Params = { params: Promise<{ id: string }> };
 const bodySchema = z.object({
   templateId: z.string().min(1),
   variables: z.array(z.string().trim().max(500)).max(10).optional(),
+  /** 023: marca desde la que se escribe; por defecto, la principal. */
+  brandId: z.string().trim().min(1).optional(),
 });
 
 /**
@@ -33,13 +37,37 @@ const bodySchema = z.object({
 export const POST = withAuth(async (session, req: Request, ctx: Params) => {
   const { id } = await ctx.params;
   const contact = await getContactById(session.organizationId, id);
-  if (!contact) return apiError(404, "not_found", "Contacto no encontrado");
+  if (!contact || !(await canSeeContact(session, id))) {
+    return apiError(404, "not_found", "Contacto no encontrado");
+  }
   if (!contact.phone && !contact.waIdentity) {
     return apiError(422, "no_identity", "Este contacto no tiene a dónde escribir");
   }
 
   const body = await parseBody(req, bodySchema);
   if (!body.ok) return body.response;
+
+  // 023 — Se escribe desde UNA marca: la indicada o la marca por defecto (la
+  // única que el usuario ve, si está limitado). Una marca ajena es un 404. La
+  // plantilla tiene que ser de esa misma marca (su número es el único que
+  // puede enviarla); nunca se cruza en silencio a otra.
+  const { id: brandId } = await resolveBrandParam(session, body.data.brandId, {
+    fallback: true,
+  });
+  const templateBrandId = await brandOfTemplate(
+    session.organizationId,
+    body.data.templateId
+  );
+  if (!templateBrandId) {
+    return apiError(404, "not_found", "Plantilla no encontrada");
+  }
+  if (templateBrandId !== brandId) {
+    return apiError(
+      422,
+      "template_brand_mismatch",
+      "La plantilla es de otra marca: elige una plantilla de la marca desde la que escribes"
+    );
+  }
 
   const db = getDb();
   const existing = await db
@@ -50,6 +78,7 @@ export const POST = withAuth(async (session, req: Request, ctx: Params) => {
         schema.conversation.organizationId,
         session.organizationId,
         eq(schema.conversation.contactId, id),
+        eq(schema.conversation.brandId, brandId),
         eq(schema.conversation.isTest, false)
       )
     )
@@ -66,7 +95,8 @@ export const POST = withAuth(async (session, req: Request, ctx: Params) => {
   }
 
   const conversation =
-    existing[0] ?? (await getOrCreateConversation(session.organizationId, id));
+    existing[0] ??
+    (await getOrCreateConversation(session.organizationId, id, brandId));
 
   try {
     const result = await sendTemplate({

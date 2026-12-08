@@ -1,7 +1,8 @@
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { apiError, parseBody, withAuth } from "@/lib/api";
+import { apiError, forbidUnless, parseBody, withAuth } from "@/lib/api";
 import { getDb, schema } from "@/lib/db";
+import { AUDIENCES } from "@/lib/db/schema";
 import { scoped } from "@/lib/db/tenant";
 
 export const dynamic = "force-dynamic";
@@ -12,9 +13,13 @@ const patchSchema = z.object({
   question: z.string().trim().min(1).max(500).optional(),
   answer: z.string().trim().min(1).max(4000).optional(),
   content: z.string().trim().min(1).max(8000).optional(),
+  /** 025 — ventas, operaciones o ambos. */
+  audience: z.enum(AUDIENCES).optional(),
 });
 
 export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
+  const denied = forbidUnless(session, "knowledge.manage", "Solo el dueño o un admin editan el conocimiento");
+  if (denied) return denied;
   const { id } = await ctx.params;
   const body = await parseBody(req, patchSchema);
   if (!body.ok) return body.response;
@@ -36,6 +41,8 @@ export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
 });
 
 export const DELETE = withAuth(async (session, _req: Request, ctx: Params) => {
+  const denied = forbidUnless(session, "knowledge.manage", "Solo el dueño o un admin editan el conocimiento");
+  if (denied) return denied;
   const { id } = await ctx.params;
   const db = getDb();
   const deleted = await db

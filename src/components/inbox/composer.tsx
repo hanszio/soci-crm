@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
+  BellOff,
   Clock3,
   FileText,
   MapPin,
@@ -29,6 +30,22 @@ function parseCoords(raw: string): { latitude: number; longitude: number } | nul
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
   if (Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
   return { latitude, longitude };
+}
+
+/** 020 — Aviso de baja: el envío manual sigue; agente y plantillas no. */
+function OptedOutNotice() {
+  return (
+    <div
+      data-testid="composer-opted-out"
+      className="mb-3 flex items-start gap-2 rounded-md border border-warning-soft bg-warning-tint p-3 text-sm text-warning-text"
+    >
+      <BellOff className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.7} />
+      <p>
+        Este contacto pidió no recibir mensajes. Puedes responderle tú; el
+        agente y las plantillas están bloqueados.
+      </p>
+    </div>
+  );
 }
 
 export function Composer({
@@ -197,6 +214,8 @@ export function Composer({
     onSent();
   }
 
+  const optedOut = conversation.contact.optedOutAt !== null;
+
   if (!conversation.windowOpen) {
     return (
       <div className="border-t bg-background px-[18px] py-3.5">
@@ -211,7 +230,12 @@ export function Composer({
             </p>
           </div>
         </div>
-        <TemplateSender conversationId={conversation.id} onSent={onSent} />
+        {optedOut && <OptedOutNotice />}
+        <TemplateSender
+          conversationId={conversation.id}
+          onSent={onSent}
+          optedOut={optedOut}
+        />
       </div>
     );
   }
@@ -220,6 +244,7 @@ export function Composer({
 
   return (
     <div className="border-t bg-background px-[18px] pb-3.5 pt-3">
+      {optedOut && <OptedOutNotice />}
       {templates.length > 0 && !file && panel === null && (
         <div className="mb-2.5 flex flex-wrap gap-1.5">
           {templates.slice(0, 4).map((t) => (

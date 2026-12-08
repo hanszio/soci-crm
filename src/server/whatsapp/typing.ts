@@ -1,6 +1,6 @@
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
-import { getCredentialsByOrg } from "@/server/whatsapp/credentials";
+import { getCredentialsByBrand } from "@/server/whatsapp/credentials";
 import { graphRequest } from "@/lib/meta/client";
 
 /**
@@ -49,7 +49,10 @@ export async function sendTypingIndicator(
   const wamid = msgs[0]?.waMessageId;
   if (!wamid) return { ok: false, reason: "no_inbound" };
 
-  const creds = await getCredentialsByOrg(organizationId);
+  // 023: el "escribiendo…" sale por el número de la marca de la conversación.
+  const creds = conv.brandId
+    ? await getCredentialsByBrand(organizationId, conv.brandId)
+    : null;
   if (!creds) return { ok: false, reason: "no_connection" };
 
   try {

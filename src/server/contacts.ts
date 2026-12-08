@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
+import { getDefaultBrand } from "@/server/brands";
 import { effectiveSource } from "@/server/contact-source";
 import type { FichaDto, PriorityValue } from "@/lib/types";
 
@@ -16,6 +17,7 @@ export function serializeContact(
     notes: c.notes,
     stageName,
     archivedAt: c.archivedAt?.toISOString() ?? null,
+    optedOutAt: c.optedOutAt?.toISOString() ?? null,
     source: effectiveSource(c.source),
     priority,
     // Viaja siempre, aunque esté vacía: la pantalla necesita distinguir "aún
@@ -43,12 +45,17 @@ export async function getContactById(
   return rows[0] ?? null;
 }
 
-/** Etapa actual del lead del contacto (si existe). */
+/**
+ * Etapa actual del lead del contacto en una marca (si existe). 023: el contacto
+ * tiene un lead por marca; sin `brandId`, el de la marca por defecto.
+ */
 export async function getContactStage(
   organizationId: string,
-  contactId: string
+  contactId: string,
+  brandId?: string
 ) {
   const db = getDb();
+  const marca = brandId ?? (await getDefaultBrand(organizationId)).id;
   const rows = await db
     .select({ stage: schema.pipelineStage, lead: schema.lead })
     .from(schema.lead)
@@ -60,7 +67,8 @@ export async function getContactStage(
       scoped(
         schema.lead.organizationId,
         organizationId,
-        eq(schema.lead.contactId, contactId)
+        eq(schema.lead.contactId, contactId),
+        eq(schema.lead.brandId, marca)
       )
     )
     .limit(1);

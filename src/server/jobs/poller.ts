@@ -10,6 +10,8 @@ import {
 } from "@/server/jobs/queue";
 import { runAgentTurnExclusive } from "@/server/ai/pipeline";
 import { sendTypingIndicator } from "@/server/whatsapp/typing";
+import { runBubbleJob } from "@/server/jobs/bubbles";
+import { startServiceSweep } from "@/server/jobs/service-sweep";
 
 /**
  * El único trabajador de la cola (T1.2): cada `AGENT_JOB_POLL_MS` toma lo
@@ -40,6 +42,9 @@ export const handlers: Handlers = {
     await sendTypingIndicator(job.organizationId, job.conversationId).catch(
       () => undefined
     );
+  },
+  async agent_bubble(job) {
+    await runBubbleJob(job);
   },
 };
 
@@ -102,6 +107,9 @@ export function startPoller(): void {
     })
     .catch(() => undefined);
   console.log(`[jobs] poller encendido (cada ${every} ms)`);
+  // 025 — Barrido de operaciones: tarea periódica propia (cada 10 minutos),
+  // no un trabajo de la cola; vive y muere con el poller.
+  startServiceSweep();
 }
 
 /** Pide un tick ya, sin esperar al intervalo (retraso 0, tests). */

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { TemplateDto } from "@/lib/types";
 import { countVariables, validateBodyVariables } from "@/lib/templates";
+import { BrandScope, withBrand } from "@/components/brand-picker";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,16 +23,20 @@ const STATUS_BADGE: Record<
 };
 
 export function TemplatesClient() {
+  return <BrandScope>{(brandId) => <TemplatesList brandId={brandId} />}</BrandScope>;
+}
+
+function TemplatesList({ brandId }: { brandId: string | null }) {
   const [templates, setTemplates] = useState<TemplateDto[]>([]);
   const [syncing, setSyncing] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
 
   const refetch = useCallback(async () => {
-    const res = await fetch("/api/templates").catch(() => null);
+    const res = await fetch(withBrand("/api/templates", brandId)).catch(() => null);
     if (!res?.ok) return;
     const data = (await res.json()) as { templates: TemplateDto[] };
     setTemplates(data.templates);
-  }, []);
+  }, [brandId]);
 
   /**
    * `silent`: sincronización automática al abrir la pantalla. Meta entrega
@@ -45,7 +50,7 @@ export function TemplatesClient() {
         setSyncing(true);
         setSyncMsg(null);
       }
-      const res = await fetch("/api/templates/sync", { method: "POST" }).catch(
+      const res = await fetch(withBrand("/api/templates/sync", brandId), { method: "POST" }).catch(
         () => null
       );
       if (!silent) setSyncing(false);
@@ -67,7 +72,7 @@ export function TemplatesClient() {
         setSyncMsg(data?.error?.message ?? "No se pudo sincronizar");
       }
     },
-    [refetch]
+    [refetch, brandId]
   );
 
   useEffect(() => {
@@ -91,7 +96,7 @@ export function TemplatesClient() {
       </div>
       {syncMsg && <p className="text-xs text-muted-foreground">{syncMsg}</p>}
 
-      <CreateForm onCreated={() => void refetch()} />
+      <CreateForm brandId={brandId} onCreated={() => void refetch()} />
 
       <div className="space-y-2">
         {templates.map((t) => (
@@ -127,7 +132,13 @@ export function TemplatesClient() {
   );
 }
 
-function CreateForm({ onCreated }: { onCreated: () => void }) {
+function CreateForm({
+  brandId,
+  onCreated,
+}: {
+  brandId: string | null;
+  onCreated: () => void;
+}) {
   const [name, setName] = useState("");
   const [language, setLanguage] = useState("es_MX");
   const [category, setCategory] = useState<"UTILITY" | "MARKETING">("UTILITY");
@@ -145,7 +156,13 @@ function CreateForm({ onCreated }: { onCreated: () => void }) {
     const res = await fetch("/api/templates", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, language, category, body }),
+      body: JSON.stringify({
+        name,
+        language,
+        category,
+        body,
+        ...(brandId ? { brandId } : {}),
+      }),
     }).catch(() => null);
     setSaving(false);
     if (!res?.ok) {

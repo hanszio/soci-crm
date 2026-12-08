@@ -1,4 +1,5 @@
 import { withAuth } from "@/lib/api";
+import { resolveBrandParam } from "@/lib/auth/permissions";
 import { dayIsoInTz, timeInTz, dayLabelInTz } from "@/lib/time/slots";
 import { agendaDisabledResponse, agendaEnabled } from "@/server/agenda/flag";
 import { computeAvailability } from "@/server/agenda/availability";
@@ -24,11 +25,16 @@ export const GET = withAuth(async (session, req: Request) => {
   const from = url.searchParams.get("from");
   const to = url.searchParams.get("to");
 
-  const settings = await getSettings(session.organizationId);
+  // 023: los huecos de la agenda de una marca (`?brandId=`); sin ella, la por defecto.
+  const { id: brandId } = await resolveBrandParam(session, url.searchParams.get("brandId"), {
+    fallback: true,
+  });
+  const settings = await getSettings(session.organizationId, brandId);
   const now = new Date();
   const slots = await computeAvailability(session.organizationId, {
     fromISO: from && ISO_DATE.test(from) ? from : undefined,
     toISO: to && ISO_DATE.test(to) ? to : undefined,
+    brandId,
     settings,
     now,
   });

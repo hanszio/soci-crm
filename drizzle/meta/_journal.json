@@ -127,6 +127,69 @@
       "when": 1788914350072,
       "tag": "0017_catalogo_agente",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1791213033923,
+      "tag": "0018_jev_banco_respuestas",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1791214918842,
+      "tag": "0019_trato",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1793839336287,
+      "tag": "0020_conocimiento_documental",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1795404208075,
+      "tag": "0021_reglas_deterministas",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796345042793,
+      "tag": "0022_idiomas",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796630400097,
+      "tag": "0023_marcas",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796632803679,
+      "tag": "0024_marcas_llaves",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796636491154,
+      "tag": "0025_operaciones",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796640046457,
+      "tag": "0026_coexistencia",
+      "breakpoints": true
     }
   ]
 }

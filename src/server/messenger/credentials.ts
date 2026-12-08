@@ -15,6 +15,8 @@ import { decryptSecret, encryptSecret } from "@/lib/crypto";
 export type MessengerCredentials = {
   id: string;
   organizationId: string;
+  /** 023: marca de la cuenta (nula solo antes del relleno de 0023). */
+  brandId: string | null;
   source: "zernio" | "meta";
   /** ID de la página de Facebook. En modo Zernio puede no conocerse. */
   pageId: string | null;
@@ -32,6 +34,7 @@ function toCredentials(row: Row): MessengerCredentials {
   return {
     id: row.id,
     organizationId: row.organizationId,
+    brandId: row.brandId,
     source: row.source,
     pageId: row.pageId,
     pageName: row.pageName,

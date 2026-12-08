@@ -1,5 +1,8 @@
 import { IG_PREFIX } from "@/server/inbox/identity";
-import { ingestInboundMessage } from "@/server/inbox/ingest";
+import {
+  brandOfCredentials,
+  ingestInboundMessage,
+} from "@/server/inbox/ingest";
 import {
   getInstagramCredentialsByAccountRef,
   getInstagramCredentialsByIgUserId,
@@ -90,6 +93,7 @@ export async function processZernioEvent(payload: unknown): Promise<void> {
 
   await ingestInboundMessage({
     organizationId: creds.organizationId,
+    brandId: await brandOfCredentials(creds),
     identity: {
       identity: `${IG_PREFIX}${igsid}`,
       channel: "instagram",
@@ -169,6 +173,7 @@ export async function processMetaInstagramPayload(
 
       await ingestInboundMessage({
         organizationId: creds.organizationId,
+        brandId: await brandOfCredentials(creds),
         identity: {
           identity: `${IG_PREFIX}${igsid}`,
           channel: "instagram",

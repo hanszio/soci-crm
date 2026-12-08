@@ -14,6 +14,8 @@ import { decryptSecret, encryptSecret } from "@/lib/crypto";
 export type InstagramCredentials = {
   id: string;
   organizationId: string;
+  /** 023: marca de la cuenta (nula solo antes del relleno de 0023). */
+  brandId: string | null;
   source: "zernio" | "meta";
   igUserId: string;
   accountRef: string | null;
@@ -29,6 +31,7 @@ function toCredentials(row: Row): InstagramCredentials {
   return {
     id: row.id,
     organizationId: row.organizationId,
+    brandId: row.brandId,
     source: row.source,
     igUserId: row.igUserId,
     accountRef: row.accountRef,

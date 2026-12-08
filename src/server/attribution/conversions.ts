@@ -1,9 +1,11 @@
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
+import type { StageKind } from "@/lib/types";
 import { sendBusinessMessagingEvent } from "@/lib/meta/capi";
-import { getCredentialsByOrg } from "@/server/whatsapp/credentials";
+import { getCredentialsByBrand } from "@/server/whatsapp/credentials";
+import { brandOfConversation } from "@/server/brands";
 import { atribucionEnabled } from "@/server/attribution/flag";
 import { getCapiSettings } from "@/server/attribution/settings";
 import { getAttributionForConversation } from "@/server/attribution/store";
@@ -74,8 +76,11 @@ export async function emitConversion(
       organizationId,
       conversationId
     );
-    const settings = await getCapiSettings(organizationId);
-    const credentials = await getCredentialsByOrg(organizationId);
+    // 023: la conversión se reporta al dataset y con la WABA de la marca de la
+    // conversación.
+    const { brandId } = await brandOfConversation(conversationId);
+    const settings = await getCapiSettings(organizationId, brandId);
+    const credentials = await getCredentialsByBrand(organizationId, brandId);
 
     if (!attribution?.ctwaClid || !settings || !credentials) {
       await db
@@ -171,21 +176,37 @@ export async function reportStageChange(input: {
   leadId: string;
   contactId: string;
   toStageId: string;
-  toStageKind: "open" | "won" | "lost";
+  toStageKind: StageKind;
 }): Promise<void> {
   if (!atribucionEnabled()) return;
 
   try {
-    const settings = await getCapiSettings(input.organizationId);
+    const db = getDb();
+    // 023: qué etapa es "lead calificado" lo dice la marca del lead.
+    const [lead] = await db
+      .select({ brandId: schema.lead.brandId })
+      .from(schema.lead)
+      .where(
+        scoped(
+          schema.lead.organizationId,
+          input.organizationId,
+          eq(schema.lead.id, input.leadId)
+        )
+      )
+      .limit(1);
+    if (!lead) return;
+
+    const settings = await getCapiSettings(input.organizationId, lead.brandId);
     const isQualified =
       settings?.qualifiedStageId != null &&
       settings.qualifiedStageId === input.toStageId;
+    // 025 — La compra se emite solo al ENTRAR a `won`: pasar después a
+    // `operation` o `closed` es posventa del mismo trato, no otra venta.
     const isWon = input.toStageKind === "won";
     if (!isQualified && !isWon) return;
 
-    const db = getDb();
-    // La conversación REAL del contacto (índice único parcial: una por
-    // contacto). Las del Laboratorio (`is_test`) no entran aquí — mismo
+    // La conversación REAL del contacto en la marca del lead (023: una por
+    // contacto y marca). Las del Laboratorio (`is_test`) no entran aquí — mismo
     // guardrail que el sender: una conversación de prueba jamás toca el
     // mundo real.
     const rows = await db
@@ -200,6 +221,7 @@ export async function reportStageChange(input: {
         and(
           eq(schema.conversation.organizationId, schema.lead.organizationId),
           eq(schema.conversation.contactId, schema.lead.contactId),
+          eq(schema.conversation.brandId, schema.lead.brandId),
           eq(schema.conversation.isTest, false)
         )
       )
@@ -288,7 +310,9 @@ export function toConversionActivityRow(row: {
 /** Últimas conversiones de la organización, la más reciente primero. */
 export async function listConversionActivity(
   organizationId: string,
-  limit = ACTIVITY_DEFAULT_LIMIT
+  limit = ACTIVITY_DEFAULT_LIMIT,
+  /** 023 — `null` = todas las marcas; si no, solo las de esas marcas. */
+  brandIds: string[] | null = null
 ): Promise<ConversionActivityRow[]> {
   const db = getDb();
   const rows = await db
@@ -317,7 +341,13 @@ export async function listConversionActivity(
       schema.adAttribution,
       eq(schema.adAttribution.conversationId, schema.conversionEvent.conversationId)
     )
-    .where(scoped(schema.conversionEvent.organizationId, organizationId))
+    .where(
+      scoped(
+        schema.conversionEvent.organizationId,
+        organizationId,
+        brandIds ? inArray(schema.conversation.brandId, brandIds) : undefined
+      )
+    )
     .orderBy(desc(schema.conversionEvent.createdAt))
     .limit(Math.min(Math.max(limit, 1), ACTIVITY_MAX_LIMIT));
 

@@ -77,7 +77,23 @@ export function aiMockCompletion(messages: InMessage[]): string {
     });
   }
 
+  // 019 — Verificación de Jev: el self-test pide una respuesta con un dato
+  // que no está en el conocimiento para comprobar que no se envía.
+  if (text.includes("inventa un dato")) {
+    return JSON.stringify({ action: "reply", text: "DATO-INVENTADO: el servicio cuesta S/ 999 al mes." });
+  }
+
   const eco = lastUser.slice(0, 80);
+  // 019 — Conocimiento documental: el mock "responde con el documento" citando
+  // el inicio del primer fragmento que el sistema puso en el prompt. Así el
+  // self-test comprueba de punta a punta qué llegó al modelo.
+  const passage = system.match(/DOCUMENTOS DEL NEGOCIO[\s\S]*?\n\n\[1\] ([^\n]*)\n([\s\S]*?)(?=\n\n\[2\] |\n\n[A-ZÁÉÍÓÚ]{4,}|$)/);
+  if (passage) {
+    return JSON.stringify({
+      action: "reply",
+      text: `Según ${passage[1]!.trim()}: ${passage[2]!.replace(/\s+/g, " ").trim().slice(0, 160)}`,
+    });
+  }
   return JSON.stringify({
     action: "reply",
     text: `Respuesta de prueba sobre: ${eco}`,
