@@ -633,9 +633,17 @@ export const metaCredentials = pgTable(
      * 026 — Cómo se dio de alta el número: `manual` (número solo de la API) o
      * `coexistence` (el número sigue en la app WhatsApp Business del teléfono).
      */
-    onboardingMode: text("onboarding_mode", { enum: ["manual", "coexistence"] })
+    onboardingMode: text("onboarding_mode", { enum: ["manual", "coexistence", "embedded"] })
       .notNull()
       .default("manual"),
+    /**
+     * 027 — PIN de verificación en dos pasos con el que Soci registró un
+     * número nuevo dado de alta por Embedded Signup (`embedded`). Meta puede
+     * pedirlo después; se guarda cifrado como el token. Nulo en los demás modos.
+     */
+    pinCipher: text("pin_cipher"),
+    pinIv: text("pin_iv"),
+    pinTag: text("pin_tag"),
     /**
      * 026 — Estado de la sincronización de coexistencia (contactos e
      * historial, una sola vez cada una, plazo de 24 h) y la última

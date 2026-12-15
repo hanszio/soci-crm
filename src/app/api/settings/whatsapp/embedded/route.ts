@@ -4,6 +4,7 @@ import { can, resolveBrandParam } from "@/lib/auth/permissions";
 import { embeddedSignupConfig, getEnv } from "@/lib/env";
 import { graphRequest, MetaApiError } from "@/lib/meta/client";
 import { startCoexistenceSync } from "@/server/whatsapp/coexistence";
+import { newTwoStepPin } from "@/server/whatsapp/pin";
 import { testConnection } from "@/server/whatsapp/connect";
 import {
   CredentialsError,
@@ -11,10 +12,14 @@ import {
 } from "@/server/whatsapp/credentials";
 
 /**
- * 026 — Alta con Embedded Signup de un número que sigue en la app WhatsApp
- * Business. Detrás de `WA_EMBEDDED_SIGNUP`: apagada, la ruta no existe (404).
- * En este flujo NO se llama a `/register`. El código, el token y el secreto de
- * la app no van al cliente ni a logs.
+ * 026 — Alta con Embedded Signup. Detrás de `WA_EMBEDDED_SIGNUP`: apagada, la
+ * ruta no existe (404). Dos modos:
+ * - `coexistence`: el número sigue en la app WhatsApp Business. NO se llama a
+ *   `/register` (ya está registrado) y se pide el historial.
+ * - `new` (027): número nuevo, solo de la API. Hay que registrarlo con un PIN
+ *   de dos pasos de 6 dígitos que Soci genera y guarda cifrado; sin registro
+ *   Meta da el alta por fallida (plazo: 14 días).
+ * El código, el token, el PIN y el secreto de la app no van al cliente ni a logs.
  */
 export const dynamic = "force-dynamic";
 
@@ -42,7 +47,9 @@ const bodySchema = z.object({
   wabaId: z.string().trim().regex(/^[\w-]+$/),
   phoneNumberId: z.string().trim().regex(/^[\w-]+$/).optional(),
   brandId: z.string().trim().min(1).optional(),
+  mode: z.enum(["coexistence", "new"]).default("coexistence"),
 });
+
 
 /** Canje del código (vive pocos minutos) por el token de negocio. */
 async function exchangeCode(
@@ -78,13 +85,18 @@ async function exchangeCode(
 }
 
 /** Si el evento no trajo el número, se pide a la cuenta. */
-async function findPhoneNumberId(wabaId: string, token: string) {
+async function findPhoneNumberId(
+  wabaId: string,
+  token: string,
+  mode: "coexistence" | "new"
+) {
   const res = await graphRequest<{
     data?: { id: string; is_on_biz_app?: boolean }[];
   }>(`${wabaId}/phone_numbers?fields=id,is_on_biz_app`, { token });
   const all = res.data ?? [];
-  const onApp = all.filter((n) => n.is_on_biz_app);
-  const candidates = onApp.length ? onApp : all;
+  // Coexistencia: el de la app. Nuevo: el que NO está en la app.
+  const preferred = all.filter((n) => (mode === "coexistence" ? n.is_on_biz_app : !n.is_on_biz_app));
+  const candidates = preferred.length ? preferred : all;
   // Con varios no se adivina: se perdería la sincronización del correcto.
   return candidates.length === 1 ? candidates[0]!.id : null;
 }
@@ -101,15 +113,25 @@ const connect = withAuth(async (session, req: Request) => {
     fallback: true,
   });
   const { wabaId } = body.data;
+  const mode = body.data.mode ?? "coexistence";
+  const pin = mode === "new" ? newTwoStepPin() : undefined;
 
   let token: string;
   let phoneNumberId: string | null;
   try {
     token = await exchangeCode(body.data.code, config.appId, config.appSecret);
     phoneNumberId =
-      body.data.phoneNumberId ?? (await findPhoneNumberId(wabaId, token));
+      body.data.phoneNumberId ?? (await findPhoneNumberId(wabaId, token, mode));
     // Sin la suscripción no llegan mensajes ni historial: si falla, no se guarda.
     await graphRequest(`${wabaId}/subscribed_apps`, { method: "POST", token });
+    // 027: un número nuevo no sirve en la Cloud API hasta registrarlo.
+    if (mode === "new" && phoneNumberId && pin) {
+      await graphRequest(`${phoneNumberId}/register`, {
+        method: "POST",
+        token,
+        body: { messaging_product: "whatsapp", pin },
+      });
+    }
   } catch (err) {
     if (err instanceof MetaApiError) {
       const unavailable = err.status === 0 || err.status >= 500;
@@ -144,7 +166,8 @@ const connect = withAuth(async (session, req: Request) => {
       token,
       displayPhoneNumber: check.displayPhoneNumber,
       verifiedName: check.verifiedName,
-      onboardingMode: "coexistence",
+      onboardingMode: mode === "new" ? "embedded" : "coexistence",
+      ...(pin ? { pin } : {}),
     });
   } catch (err) {
     if (err instanceof CredentialsError) {
@@ -154,7 +177,8 @@ const connect = withAuth(async (session, req: Request) => {
   }
 
   // Un fallo aquí no deshace el alta: queda anotado en el estado.
-  const sync = await startCoexistenceSync(session.organizationId, brand.id).catch(
+  // El historial solo existe en coexistencia: un número nuevo no trae nada.
+  const sync = mode === "new" ? null : await startCoexistenceSync(session.organizationId, brand.id).catch(
     (err: unknown) => {
       console.error("[coexistencia] no se pudo pedir la sincronización:", err instanceof Error ? err.message : err);
       return null;

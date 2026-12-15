@@ -17,7 +17,7 @@ export type Credentials = {
   status: "connected" | "reconnect_required";
   token: string;
   /** 026: alta manual o en coexistencia con la app WhatsApp Business. */
-  onboardingMode: "manual" | "coexistence";
+  onboardingMode: "manual" | "coexistence" | "embedded";
   /** 026: estado de la sincronización (`CoexistenceSyncState`). */
   syncState: unknown;
   syncedAt: Date | null;
@@ -132,11 +132,17 @@ export async function saveCredentials(input: {
   displayPhoneNumber?: string | null;
   verifiedName?: string | null;
   /** 026: sin él, la fila conserva su modo (nueva: `manual`). */
-  onboardingMode?: "manual" | "coexistence";
+  onboardingMode?: "manual" | "coexistence" | "embedded";
+  /** 027: PIN de dos pasos con el que se registró un número nuevo. */
+  pin?: string;
 }): Promise<void> {
   const db = getDb();
   const enc = encryptSecret(input.token);
+  const pinEnc = input.pin ? encryptSecret(input.pin) : null;
   const fields = {
+    // Sin PIN nuevo se conserva el que hubiera (una reconexión manual del
+    // mismo número no debe perderlo).
+    ...(pinEnc ? { pinCipher: pinEnc.cipher, pinIv: pinEnc.iv, pinTag: pinEnc.tag } : {}),
     brandId: input.brandId,
     wabaId: input.wabaId,
     phoneNumberId: input.phoneNumberId,
