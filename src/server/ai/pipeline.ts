@@ -55,6 +55,9 @@ import {
 } from "@/server/ai/policy";
 import { normalizeLanguages } from "@/lib/languages";
 import { resolveLanguage } from "@/server/ai/language";
+import { armHold, disarmHold } from "@/server/ai/hold";
+import { getEnv } from "@/lib/env";
+import { setAgentActivity } from "@/server/ai/status";
 import { logGuardEvent } from "@/server/guard/log";
 import {
   AGENDA_REMINDERS,
@@ -102,12 +105,28 @@ export async function runAgentTurnExclusive(
   const map = runningMap();
   if (map.has(conversationId)) return "busy";
   map.set(conversationId, true);
+  const org = await conversationOrg(conversationId);
+  if (org) {
+    setAgentActivity(org, conversationId, { state: "thinking", since: new Date().toISOString() });
+  }
   try {
     await runAgentTurn(conversationId);
     return "ran";
   } finally {
+    disarmHold(conversationId);
     map.delete(conversationId);
+    if (org) setAgentActivity(org, conversationId, { state: "idle" });
   }
+}
+
+async function conversationOrg(conversationId: string): Promise<string | null> {
+  const [row] = await getDb()
+    .select({ organizationId: schema.conversation.organizationId })
+    .from(schema.conversation)
+    .where(eq(schema.conversation.id, conversationId))
+    .limit(1)
+    .catch(() => []);
+  return row?.organizationId ?? null;
 }
 
 /**
@@ -258,6 +277,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           conversationId,
           intro: say("ofrecer_llamada"),
           say,
+          lang: language,
         });
         await deliverReply(conversation, turn.text);
         return;
@@ -308,10 +328,35 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     }
   }
   const stages = await db
-    .select({ id: schema.pipelineStage.id, name: schema.pipelineStage.name })
+    .select({
+      id: schema.pipelineStage.id,
+      name: schema.pipelineStage.name,
+      kind: schema.pipelineStage.kind,
+    })
     .from(schema.pipelineStage)
     .where(eq(schema.pipelineStage.organizationId, organizationId))
     .orderBy(asc(schema.pipelineStage.position));
+
+  // El cliente contestó a un mensaje nuestro: ya hay conversación. El lead
+  // sale solo de la primera etapa ("Nuevo") a la siguiente abierta. Nunca
+  // retrocede ni salta más de una; lo demás lo decide el agente o el equipo.
+  if (!firstTurn && !operations && !conversation.isTest) {
+    await advanceFromFirstStage({
+      organizationId,
+      contactId: conversation.contactId,
+      conversationBrandId: conversation.brandId,
+      stages,
+    })
+      .then((moved) => {
+        if (moved) {
+          publish(organizationId, {
+            type: "conversation.updated",
+            data: { conversation: { id: conversationId } },
+          });
+        }
+      })
+      .catch((err) => console.warn(`[agente] no pude avanzar la etapa: ${err}`));
+  }
 
   // La oferta vigente y la hora actual van al prompt: sin el startUtc exacto el
   // modelo no puede reservar, y sin la fecha no sabe qué día es "mañana".
@@ -481,6 +526,24 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           content: m.text!,
         })),
     ];
+    // Si el modelo tarda, el cliente recibe un «un momento» en vez de silencio.
+    // No en el primer mensaje (va el saludo) ni en el Laboratorio.
+    const holdAfter = conversation.isTest || firstTurn ? 0 : getEnv().AGENT_HOLD_AFTER_MS;
+    if (holdAfter > 0) {
+      // Cuenta desde que escribió el cliente (incluye el retraso humano).
+      const waited = Date.now() - new Date(lastInbound.createdAt).getTime();
+      armHold({
+        conversationId,
+        afterMs: Math.max(Math.min(3_000, holdAfter), holdAfter - waited),
+        send: () =>
+          sendText({
+            conversationId,
+            organizationId,
+            text: say("un_momento"),
+            aiGenerated: true,
+          }).then(() => undefined),
+      });
+    }
     const result = await chatJson(agentActionSchema(agenda), messages, {
       organizationId,
       kind: "chat",
@@ -709,6 +772,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
                 conversationId,
                 intro: action.reply,
                 say,
+                lang: language,
               })
             : await bookSlot({
                 organizationId,
@@ -717,6 +781,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
                 confirmation: action.reply,
                 modality: action.modality,
                 say,
+                lang: language,
               });
         const booked = action.action === "book_slot" && turn.ok;
         await deliverReply(
@@ -758,6 +823,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           );
         } else {
           const data = await readItemFile(item);
+          disarmHold(conversationId);
           await sendMediaMessage({
             conversationId,
             organizationId,
@@ -848,6 +914,7 @@ async function deliverReply(
   text: string,
   opts: { split?: boolean } = {}
 ): Promise<void> {
+  disarmHold(conversation.id);
   if (conversation.isTest) {
     await persistTestOutbound(conversation, text);
     return;
@@ -1069,6 +1136,38 @@ async function leadInOperation(
     )
     .limit(1);
   return row?.kind === "operation";
+}
+
+/**
+ * Primera etapa → siguiente etapa abierta, solo si el lead sigue en la
+ * primera. Devuelve true si lo movió.
+ */
+async function advanceFromFirstStage(input: {
+  organizationId: string;
+  contactId: string;
+  conversationBrandId: string | null;
+  stages: { id: string; kind: string }[];
+}): Promise<boolean> {
+  const [first, next] = input.stages;
+  if (!first || !next || first.kind !== "open" || next.kind !== "open") return false;
+  const db = getDb();
+  const brandId =
+    input.conversationBrandId ?? (await getDefaultBrand(input.organizationId)).id;
+  const [lead] = await db
+    .select({ stageId: schema.lead.stageId })
+    .from(schema.lead)
+    .where(
+      scoped(
+        schema.lead.organizationId,
+        input.organizationId,
+        eq(schema.lead.contactId, input.contactId),
+        eq(schema.lead.brandId, brandId)
+      )
+    )
+    .limit(1);
+  if (!lead || lead.stageId !== first.id) return false;
+  await moveLeadToStage(input.organizationId, input.contactId, input.conversationBrandId, next.id);
+  return true;
 }
 
 /** 023: mueve el lead del contacto EN LA MARCA de la conversación. */

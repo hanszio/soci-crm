@@ -1,4 +1,4 @@
-import { dayIsoInTz, dayLabelInTz, timeInTz } from "@/lib/time/slots";
+import { dayIsoInTz, dayLabelInTz, timeInTz, type SlotLang } from "@/lib/time/slots";
 import type { AvailableSlot } from "@/server/agenda/availability";
 
 /**
@@ -25,7 +25,7 @@ export type SpreadSlot = AvailableSlot & {
 
 export function spreadByDay(
   slots: AvailableSlot[],
-  opts: { timezone: string; limit: number; perDay: number; now?: Date }
+  opts: { timezone: string; limit: number; perDay: number; now?: Date; lang?: SlotLang }
 ): SpreadSlot[] {
   const { timezone, limit, perDay } = opts;
   const now = opts.now ?? new Date();
@@ -48,8 +48,8 @@ export function spreadByDay(
       out.push({
         ...slot,
         dayIso,
-        dayLabel: dayLabelInTz(slot.startUtc, timezone, now),
-        time: timeInTz(slot.startUtc, timezone),
+        dayLabel: dayLabelInTz(slot.startUtc, timezone, now, opts.lang),
+        time: timeInTz(slot.startUtc, timezone, opts.lang),
       });
     }
   }

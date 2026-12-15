@@ -36,6 +36,11 @@ export type SseEvent =
       type: "operations.reminder";
       data: { leadId: string; brandId: string; daysLeft: number };
     }
+  /** Qué hace el agente en una conversación (esperando / pensando / nada). */
+  | {
+      type: "agent.activity";
+      data: { conversationId: string; activity: unknown; brandId?: string };
+    }
   /** 015 — algo cambió en la agenda: la pantalla de Citas se refresca sola. */
   | { type: "booking.updated"; data: { bookingId: string } }
   | {
@@ -53,6 +58,7 @@ export function eventConversationId(event: SseEvent): string | null {
   switch (event.type) {
     case "message.new":
     case "message.status":
+    case "agent.activity":
       return event.data.conversationId;
     case "conversation.updated": {
       const c = event.data.conversation as { id?: unknown } | null;
@@ -69,6 +75,7 @@ export function eventBrandId(event: SseEvent): string | null {
     case "message.new":
     case "message.status":
     case "conversation.updated":
+    case "agent.activity":
       return event.data.brandId ?? null;
     case "operations.reminder":
       return event.data.brandId;

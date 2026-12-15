@@ -36,6 +36,7 @@ export const REPLY_KEYS = [
   "pie_archivo",
   "pasar_a_asesor",
   "espera",
+  "un_momento",
   "confirmar_dato",
   "respuesta_segura",
   "baja_confirmada",
@@ -64,6 +65,7 @@ export const REPLY_KEY_META: Record<ReplyKey, { label: string; hint: string; gro
   pie_archivo: { group: "Otros", label: "Acompañar un archivo", hint: "Texto que va con el PDF o la imagen." },
   pasar_a_asesor: { group: "Otros", label: "Pasar a una persona", hint: "Antes de dejar la conversación al equipo." },
   espera: { group: "Otros", label: "Pedir un momento", hint: "Cuando algo falla y el equipo va a responder." },
+  un_momento: { group: "Conversación", label: "Un momento", hint: "Aviso corto cuando la respuesta tarda unos segundos en estar lista." },
   confirmar_dato: { group: "Otros", label: "Confirmar un dato", hint: "Cuando la respuesta redactada traía un dato que no está en el conocimiento." },
   respuesta_segura: { group: "Otros", label: "Respuesta que no pasó la revisión", hint: "Cuando la respuesta redactada no pasó la revisión." },
   baja_confirmada: { group: "Otros", label: "Baja confirmada", hint: "Cuando el cliente pide que no le escriban más." },
@@ -138,6 +140,7 @@ const USTED: Record<ReplyKey, string[]> = {
     "Le comunico con el equipo, en breve le escriben.",
   ],
   espera: ["Deme unos minutos y le confirmo por aquí.", "Permítame un momento, ya le respondo.", "Lo reviso y le escribo enseguida."],
+  un_momento: ["Un momento, por favor, ya le respondo.", "Deme un segundo, lo reviso.", "Permítame un momento.", "Ya le confirmo, un segundo."],
   confirmar_dato: [
     "Ese dato prefiero confirmarlo con el equipo para no darle información equivocada. Le escribo por aquí.",
     "Déjeme confirmarlo con el equipo y le respondo por este medio.",
@@ -231,6 +234,7 @@ const TU: Record<ReplyKey, string[]> = {
     "Te comunico con el equipo, en breve te escriben.",
   ],
   espera: ["Dame unos minutos y te confirmo por aquí.", "Dame un momento, ya te respondo.", "Lo reviso y te escribo enseguida."],
+  un_momento: ["Un momento, ya te respondo.", "Dame un segundo, lo reviso.", "Ya te confirmo, un segundito.", "Déjame revisar, un momento."],
   confirmar_dato: [
     "Ese dato prefiero confirmarlo con el equipo para no darte información equivocada. Te escribo por aquí.",
     "Déjame confirmarlo con el equipo y te respondo por aquí.",
@@ -316,6 +320,7 @@ const EN: Record<ReplyKey, string[]> = {
     "I'm connecting you with the team, they'll write to you shortly.",
   ],
   espera: ["Give me a few minutes and I'll confirm here.", "One moment, I'll get right back to you.", "Let me check and I'll write back shortly."],
+  un_momento: ["Give me a second, I'll check.", "One moment, please.", "Let me check that for you, one sec.", "Just a moment."],
   confirmar_dato: [
     "I'd rather confirm that with the team so I don't give you wrong information. I'll write back here.",
     "Let me confirm it with the team and I'll get back to you here.",
@@ -401,6 +406,7 @@ const PT: Record<ReplyKey, string[]> = {
     "Vou te conectar com a equipe, em breve te escrevem.",
   ],
   espera: ["Me dá uns minutos e te confirmo por aqui.", "Só um momento, já te respondo.", "Vou verificar e te escrevo em seguida."],
+  un_momento: ["Um momento, já te respondo.", "Me dá um segundo, vou verificar.", "Só um instante.", "Deixa eu conferir, um momento."],
   confirmar_dato: [
     "Prefiro confirmar esse dado com a equipe para não te passar informação errada. Te escrevo por aqui.",
     "Deixa eu confirmar com a equipe e te respondo por aqui.",

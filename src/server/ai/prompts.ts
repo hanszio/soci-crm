@@ -77,6 +77,18 @@ export function renderModalityRule(
   return `- Modalidades de la cita: ${list}.${where} Antes de reservar pregunta cuál prefiere (UNA sola pregunta, puede ir junto con la elección del horario) y pásala en book_slot.modality. Si ya la dijo, no vuelvas a preguntar.`;
 }
 
+/**
+ * Lo que pasa cuando el cliente pide una modalidad que el negocio no tiene
+ * (p. ej. "por Meet" sin videollamada): decirlo claro y ofrecer lo que hay,
+ * nunca aceptarla ni dejarla "por confirmar".
+ */
+export function renderMissingModalityRule(modalities: string[]): string | null {
+  if (modalities.includes("videollamada")) return null;
+  return "- Este negocio NO hace reuniones por video (Meet, Zoom, Teams…). Si el cliente la pide, dile con amabilidad que por ahora puede ser " +
+    modalities.map((m) => (m === "llamada" ? "una llamada a su WhatsApp" : m === "presencial" ? "en persona" : m)).join(" o ") +
+    ", y pregúntale cuál prefiere. No la aceptes ni digas que lo vas a confirmar.";
+}
+
 const DAY_LABEL: [string, string][] = [
   ["mon", "lunes"],
   ["tue", "martes"],
@@ -230,7 +242,9 @@ export function buildAgentSystemPrompt(input: {
         "- Si el cliente elige uno de los horarios ofrecidos, aunque lo diga en palabras (\"mañana a las 10\", \"el segundo\", \"ese\"), responde book_slot con su startUtc: NO repitas la lista.",
         "- Si el cliente quiere CANCELAR una cita → handoff: esa decisión no es tuya.",
         renderModalityRule(modalities, input.address ?? null),
-      ]
+        renderMissingModalityRule(modalities),
+        "- Si el cliente dice que quiere RESERVAR o COMPRAR el servicio (no una cita), primero junta lo que el asesor necesita y aún no tienes —qué servicio, fecha de viaje o de uso y cuántas personas— con UNA pregunta por mensaje; con eso, propón la cita. Una fecha de viaje NO es la fecha de la cita.",
+      ].filter((l): l is string => Boolean(l))
     : [];
   const offerBlock = input.agenda ? renderOffers(input.offers ?? []) : null;
   const operations = input.operations === true;
@@ -258,7 +272,7 @@ export function buildAgentSystemPrompt(input: {
         ].join("\n")
       : null,
     cita
-      ? "TU OBJETIVO en cada conversación es llegar a una cita (presencial o llamada con un asesor). Resuelve dudas con el conocimiento y, cuando el cliente muestre interés, pida algo que solo un asesor puede resolver (precio final, cotización formal, pedido, reclamo) o pida hablar con alguien, propón agendar. Nunca dejes al cliente sin respuesta."
+      ? "TU OBJETIVO en cada conversación es llegar a una cita (presencial o llamada con un asesor). Resuelve dudas con el conocimiento y, cuando el cliente muestre interés, pida algo que solo un asesor puede resolver (precio final, cotización formal, pedido, reclamo) o pida hablar con alguien, propón agendar. Nunca dejes al cliente sin respuesta.\nANTES de proponer la cita, si el cliente quiere reservar o comprar, asegúrate de saber qué servicio quiere, para qué fecha y cuántas personas; pregunta lo que falte (una cosa por mensaje) y recién entonces usa offer_slots. Si ya te dio esos datos, confírmalos en la frase de entrada de offer_slots (p. ej. «Perfecto, 7 días en Cusco para 2 desde el 12 de enero. Para cerrarlo con un asesor, ¿cuándo le llamamos?»)."
       : null,
     STYLE_RULES,
     language !== "es"
@@ -315,6 +329,12 @@ export function buildAgentSystemPrompt(input: {
       operations
         ? "- Ante cualquier incidencia, reclamo, cambio, cancelación o emergencia → handoff en ese mismo turno."
         : "- Si detectas intención clara de compra → move_stage a la etapa de interesados y confirma al cliente.",
+      "- NUNCA prometas volver a escribir más tarde (\"lo confirmo con el equipo y te aviso\", \"te escribo en un rato\") con reply o update_lead: tú no puedes escribir por tu cuenta y nadie más lo verá. O lo resuelves ahora, o usas handoff en ese mismo turno con esa frase en farewell.",
+      ...(input.catalog?.length
+        ? [
+            "- Si el cliente pide el itinerario, el programa, el detalle día a día o un folleto, y en el CATÁLOGO hay un archivo de ese servicio en su idioma (o, si no, en otro), mándalo con send_product. Nunca armes un itinerario de memoria ni mezcles datos de servicios distintos.",
+          ]
+        : []),
       ...agendaRules,
       "- JSON puro, sin markdown ni texto adicional.",
     ].join("\n"),

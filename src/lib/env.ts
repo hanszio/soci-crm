@@ -89,6 +89,9 @@ const envSchema = z.object({
   // 022: una respuesta larga sale en 1 a 3 mensajes con pausa entre ellos.
   // Solo actúa con AGENT_DELAY_MODE=human; `off` la envía siempre entera.
   AGENT_BUBBLES: z.enum(["on", "off"]).default("on"),
+  // Aviso «un momento» si la respuesta tarda más que esto desde el mensaje del
+  // cliente (ms). 0 = apagado.
+  AGENT_HOLD_AFTER_MS: z.coerce.number().int().min(0).default(12000),
   AGENT_JOB_POLL_MS: z.coerce.number().int().min(250).default(2000),
   // 018 — Jev (TypeSafe): decisor rápido del turno. Conector opcional: sin la
   // bandera o sin clave no existe. Cada negocio elige off | shadow | on.

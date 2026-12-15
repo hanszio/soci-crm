@@ -154,6 +154,17 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
         )
       );
     },
+    onAgentActivity: ({ conversationId, activity }) => {
+      setConversations((prev) =>
+        prev
+          ? prev.map((c) =>
+              c.id === conversationId
+                ? { ...c, agentActivity: activity as ConversationDto["agentActivity"] }
+                : c
+            )
+          : prev
+      );
+    },
     onConversationUpdated: () => {
       void refetchConversations();
       // El agente movió de etapa o cambió el handoff: refresca el panel en vivo.

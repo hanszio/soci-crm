@@ -34,6 +34,7 @@ export async function decideTurn(input: {
     modalities: input.context.modalities,
     sentItemIds: input.sentItemIds,
     maps,
+    lastMessage: input.context.lastMessage,
   });
 
   let decisionId: string | null = null;

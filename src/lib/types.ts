@@ -84,7 +84,15 @@ export type ConversationDto = {
   windowOpen: boolean;
   windowRemainingMs: number;
   preview: string | null;
+  /** Qué hace el agente ahora mismo (en vivo por SSE `agent.activity`). */
+  agentActivity: AgentActivityDto;
 };
+
+/** Esperando su turno (retraso humano), pensando, o nada. */
+export type AgentActivityDto =
+  | { state: "idle" }
+  | { state: "waiting"; until: string }
+  | { state: "thinking"; since: string };
 
 /** 008 — Adjunto de un mensaje, para previsualización en el hilo. */
 export type MessageMediaDto = {

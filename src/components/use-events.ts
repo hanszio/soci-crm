@@ -12,6 +12,8 @@ export type EventHandlers = {
     error?: string | null;
   }) => void;
   onConversationUpdated?: (data: { conversation: unknown }) => void;
+  /** Qué hace el agente en una conversación (esperando / pensando / nada). */
+  onAgentActivity?: (data: { conversationId: string; activity: unknown }) => void;
   onLabRun?: (data: {
     runId: string;
     status: string;
@@ -53,6 +55,9 @@ export function useEvents(handlers: EventHandlers): void {
     );
     listen("conversation.updated", (d) =>
       handlersRef.current.onConversationUpdated?.(d as never)
+    );
+    listen("agent.activity", (d) =>
+      handlersRef.current.onAgentActivity?.(d as never)
     );
     listen("lab.run", (d) => handlersRef.current.onLabRun?.(d as never));
     listen("booking.updated", (d) =>

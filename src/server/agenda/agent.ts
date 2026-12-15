@@ -5,6 +5,7 @@ import { spreadByDay } from "@/server/agenda/spread";
 import { replaceOffers } from "@/server/agenda/offers";
 import { BookingError, createSessionBooking } from "@/server/agenda/service";
 import { defaultSay, type Say } from "@/server/replies/bank";
+import { labelInTz, slotAtWord, zoneNote, type SlotLang } from "@/lib/time/slots";
 
 /**
  * 015 — Lo que el agente incluido puede hacer con la agenda.
@@ -36,6 +37,8 @@ export async function offerSlots(input: {
   intro?: string;
   /** Las frases salen del banco del negocio (trato y variantes). */
   say?: Say;
+  /** 021: idioma del cliente; las fechas salen en su idioma. */
+  lang?: SlotLang;
 }): Promise<AgendaTurn> {
   const say = input.say ?? defaultSay();
   const { brandId } = await brandOfConversation(input.conversationId);
@@ -51,6 +54,7 @@ export async function offerSlots(input: {
     limit: OFFERED,
     perDay: 3,
     now,
+    lang: input.lang,
   });
 
   if (spread.length === 0) {
@@ -70,9 +74,11 @@ export async function offerSlots(input: {
   );
 
   const shown = spread.slice(0, SHOWN);
-  const lista = shown.map((s) => `• ${s.dayLabel} a las ${s.time}`).join("\n");
+  const at = slotAtWord(input.lang);
+  const lista = shown.map((s) => `• ${s.dayLabel} ${at} ${s.time}`).join("\n");
   const intro = input.intro?.trim() || say("ofrecer_horarios");
-  return { ok: true, text: `${intro}\n${lista}` };
+  // La hora es la del negocio: quien escribe desde otro país tiene que saberlo.
+  return { ok: true, text: `${intro}\n${lista}\n${zoneNote(settings.timezone, input.lang)}` };
 }
 
 export async function bookSlot(input: {
@@ -83,8 +89,16 @@ export async function bookSlot(input: {
   /** Lo que eligió el cliente; el motor decide si está permitida. */
   modality?: string | null;
   say?: Say;
+  lang?: SlotLang;
 }): Promise<AgendaTurn> {
   const say = input.say ?? defaultSay();
+  // Las etiquetas del motor están en español; para otro idioma se rehacen.
+  const relabel = async (startUtc: string, fallback: string) => {
+    if (!input.lang || input.lang === "es") return fallback;
+    const { brandId } = await brandOfConversation(input.conversationId);
+    const settings = await getSettings(input.organizationId, brandId);
+    return `${labelInTz(startUtc, settings.timezone, input.lang)} ${zoneNote(settings.timezone, input.lang)}`;
+  };
   try {
     const result = await createSessionBooking({
       organizationId: input.organizationId,
@@ -96,7 +110,9 @@ export async function bookSlot(input: {
     });
 
     const base =
-      input.confirmation?.trim() || say("cita_confirmada", { horario: result.label });
+      input.confirmation?.trim() || say("cita_confirmada", {
+        horario: await relabel(input.startUtc, result.label),
+      });
     if (result.modality === "presencial") {
       return {
         ok: true,
@@ -125,9 +141,12 @@ export async function bookSlot(input: {
     // Se ocupó o el modelo inventó la hora: en ambos casos se re-ofrece con
     // datos reales en vez de discutir con el cliente.
     if (err.slots.length > 0) {
-      const lista = err.slots
-        .slice(0, SHOWN)
-        .map((s) => `• ${s.label}`)
+      const lista = (
+        await Promise.all(
+          err.slots.slice(0, SHOWN).map((s) => relabel(s.startUtc, s.label))
+        )
+      )
+        .map((l) => `• ${l}`)
         .join("\n");
       const disculpa =
         err.code === "slot_taken" ? say("horario_ocupado") : say("reofrecer_horarios");

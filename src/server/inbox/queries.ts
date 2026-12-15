@@ -2,6 +2,7 @@ import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
 import { isWindowOpen, windowRemainingMs } from "@/server/inbox/window";
+import { getAgentActivity } from "@/server/ai/status";
 import type { BrandRefDto, ConversationDto, HouseDto } from "@/lib/types";
 import { EMPTY_HOUSE, getHouseProfiles, houseFor } from "@/server/contacts/house-profile";
 import { z } from "zod";
@@ -208,6 +209,7 @@ export function serializeConversation(
     windowOpen: isWindowOpen(c.lastInboundAt),
     windowRemainingMs: windowRemainingMs(c.lastInboundAt),
     preview,
+    agentActivity: getAgentActivity(c.id),
   };
 }
 

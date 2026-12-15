@@ -52,7 +52,20 @@ export type RouteContext = {
   /** Archivos ya enviados en esta conversación (no se repiten). */
   sentItemIds: string[];
   maps: { offers: Record<string, string>; fichas: Record<string, string>; files: Record<string, string> };
+  /** Último mensaje del cliente: "agendar" solo ofrece directo si nombra una cita o llamada. */
+  lastMessage?: string;
 };
+
+/**
+ * ¿Pide de verdad una cita/llamada/reunión? "Quiero reservar el tour" también
+ * cae en la intención "agendar", pero ahí falta calificar (servicio, fecha,
+ * personas) antes de ofrecer horarios: eso lo hace el LLM.
+ */
+const MEETING_WORDS =
+  /\b(cita|llamad[ao]|llamen|reuni[oó]n|videollamada|asesor|call|meeting|appointment|advisor|schedule|agend\w*|liga[çc][aã]o|reuni[aã]o|consultor|horario|hor[aá]rios?)\b/i;
+export function asksForMeeting(text: string | undefined): boolean {
+  return text === undefined ? true : MEETING_WORDS.test(text);
+}
 
 const choice = (a: Answer | undefined): ChoiceAnswer | null => (a?.type === "choice" ? a : null);
 const noul = (a: Answer | undefined): number => (a?.type === "noul" ? (a as NoulAnswer).noul : 0);
@@ -90,7 +103,9 @@ export function routeTurn(answers: Record<string, Answer>, ctx: RouteContext): P
     if (!modality) return { type: "llm", reason: "falta_modalidad" };
     return { type: "book", startUtc: ctx.maps.offers[slot.choice]!, modality };
   }
-  if (ctx.agenda && is("agendar")) return { type: "offer" };
+  if (ctx.agenda && is("agendar")) {
+    return asksForMeeting(ctx.lastMessage) ? { type: "offer" } : { type: "llm", reason: "reservar_sin_calificar" };
+  }
 
   // 4. Archivos y fichas.
   const asksBusiness = is("pregunta_negocio") || is("pedir_precio_o_catalogo");

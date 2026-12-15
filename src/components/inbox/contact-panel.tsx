@@ -298,7 +298,7 @@ export function ContactPanel({
                     : !conversation.aiEnabled
                       ? "En pausa"
                       : agentReady
-                        ? "Respondiendo"
+                        ? <AgentActivityLine conversation={conversation} />
                         : "Activada"}
                 </p>
               </div>
@@ -440,5 +440,51 @@ export function ContactPanel({
         </section>
       </div>
     </div>
+  );
+}
+
+/**
+ * Lo que hace el agente ahora mismo, en vivo: esperando su turno (el retraso
+ * "humano" configurado), pensando la respuesta, o esperando al cliente.
+ */
+function AgentActivityLine({ conversation }: { conversation: ConversationDto }) {
+  const activity = conversation.agentActivity ?? { state: "idle" as const };
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (activity.state === "idle") return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [activity.state]);
+
+  if (activity.state === "thinking") {
+    const secs = Math.max(0, Math.round((now - Date.parse(activity.since)) / 1000));
+    return (
+      <span className="inline-flex items-center gap-1.5 text-brand" aria-live="polite">
+        <span className="relative flex h-2 w-2">
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand opacity-60" />
+          <span className="relative inline-flex h-2 w-2 rounded-full bg-brand" />
+        </span>
+        Pensando la respuesta… {secs > 2 ? `${secs}s` : ""}
+      </span>
+    );
+  }
+  if (activity.state === "waiting") {
+    const left = Math.max(0, Math.round((Date.parse(activity.until) - now) / 1000));
+    return (
+      <span className="inline-flex items-center gap-1.5" aria-live="polite">
+        <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-amber-500" />
+        {left > 0 ? `Leyendo · responde en ${left}s` : "Por responder…"}
+      </span>
+    );
+  }
+  const waitingClient =
+    conversation.lastMessageAt !== null &&
+    (conversation.lastInboundAt === null ||
+      Date.parse(conversation.lastMessageAt) > Date.parse(conversation.lastInboundAt));
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+      {waitingClient ? "Activa · esperando al cliente" : "Activa"}
+    </span>
   );
 }

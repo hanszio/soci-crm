@@ -6,6 +6,7 @@ import { enqueue } from "@/server/jobs/queue";
 import { kick } from "@/server/jobs/poller";
 import { computeDelaySec, typingLeadSec } from "@/server/jobs/delay";
 import { jevEnabled } from "@/server/jev/flag";
+import { setAgentActivity } from "@/server/ai/status";
 
 /**
  * Punto de enganche tras la ingesta de un mensaje entrante REAL: calcula el
@@ -70,6 +71,10 @@ export async function maybeRunAgentTurn(conversationId: string): Promise<void> {
     kind: "agent_turn",
     conversationId,
     runAt: new Date(now + delaySec * 1000),
+  });
+  setAgentActivity(conv.organizationId, conversationId, {
+    state: "waiting",
+    until: new Date(now + delaySec * 1000).toISOString(),
   });
   const lead = typingLeadSec(delaySec);
   if (lead > 0) {
