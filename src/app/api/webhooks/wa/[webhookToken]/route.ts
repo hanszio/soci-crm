@@ -2,6 +2,7 @@ import { after } from "next/server";
 import { getEnv } from "@/lib/env";
 import {
   isValidSignature,
+  whatsappAppSecrets,
   isValidWebhookToken,
   type WebhookPayload,
 } from "@/server/inbox/webhook";
@@ -16,7 +17,8 @@ import {
 /**
  * Webhook público de WhatsApp (contrato webhook.md).
  * Capa 1: el segmento [webhookToken] debe coincidir (si no → 404 sin efectos).
- * Capa 2: firma x-hub-signature-256 solo si META_APP_SECRET está configurado.
+ * Capa 2: firma x-hub-signature-256 solo si META_APP_SECRET (o
+ * META_EXTRA_APP_SECRETS) está configurado; vale la de cualquiera de esas apps.
  * El POST siempre responde 200 tras validar; el procesamiento va en after().
  */
 export const dynamic = "force-dynamic";
@@ -50,7 +52,7 @@ export async function POST(req: Request, { params }: Params) {
 
   const rawBody = await req.text();
   const signature = req.headers.get("x-hub-signature-256");
-  if (!isValidSignature(rawBody, signature, env.META_APP_SECRET)) {
+  if (!isValidSignature(rawBody, signature, whatsappAppSecrets(env))) {
     return new Response(null, { status: 401 });
   }
 

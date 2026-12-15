@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   isValidSignature,
+  whatsappAppSecrets,
   isValidWebhookToken,
   safeEqual,
 } from "@/server/inbox/webhook";
@@ -49,6 +50,16 @@ describe("capa 2: firma x-hub-signature-256 (FR-042)", () => {
   it("sin secreto configurado la capa está desactivada → pasa", () => {
     expect(isValidSignature(body, null, undefined)).toBe(true);
     expect(isValidSignature(body, "sha256=basura", undefined)).toBe(true);
+  });
+
+  it("acepta la firma de cualquiera de varios secretos (apps propias de cada negocio)", () => {
+    const secrets = whatsappAppSecrets({ META_APP_SECRET: secret, META_EXTRA_APP_SECRETS: " otra-app , tercera " });
+    expect(secrets).toEqual([secret, "otra-app", "tercera"]);
+    expect(isValidSignature(body, sign(body, "otra-app"), secrets)).toBe(true);
+    expect(isValidSignature(body, sign(body, secret), secrets)).toBe(true);
+    expect(isValidSignature(body, sign(body, "ajena"), secrets)).toBe(false);
+    expect(isValidSignature(body, null, secrets)).toBe(false);
+    expect(isValidSignature(body, null, whatsappAppSecrets({}))).toBe(true);
   });
 });
 

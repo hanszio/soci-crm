@@ -27,14 +27,32 @@ export function isValidWebhookToken(
 export function isValidSignature(
   rawBody: string,
   signatureHeader: string | null,
-  appSecret: string | undefined
+  appSecret: string | undefined | readonly (string | undefined)[]
 ): boolean {
-  if (!appSecret) return true;
+  // Varios secretos: vale la firma de cualquiera (apps de Meta propias de
+  // cada negocio en modo directo). Sin ninguno configurado no se verifica.
+  const secrets = (Array.isArray(appSecret) ? appSecret : [appSecret]).filter(
+    (s): s is string => Boolean(s)
+  );
+  if (!secrets.length) return true;
   if (!signatureHeader?.startsWith("sha256=")) return false;
-  const expected = createHmac("sha256", appSecret)
-    .update(rawBody, "utf8")
-    .digest("hex");
-  return safeEqual(signatureHeader.slice("sha256=".length), expected);
+  const given = signatureHeader.slice("sha256=".length);
+  return secrets.some((secret) =>
+    safeEqual(given, createHmac("sha256", secret).update(rawBody, "utf8").digest("hex"))
+  );
+}
+
+/** Secretos de app con los que se aceptan los webhooks de WhatsApp. */
+export function whatsappAppSecrets(env: {
+  META_APP_SECRET?: string;
+  META_EXTRA_APP_SECRETS?: string;
+}): string[] {
+  return [
+    env.META_APP_SECRET,
+    ...(env.META_EXTRA_APP_SECRETS ?? "").split(","),
+  ]
+    .map((s) => s?.trim() ?? "")
+    .filter(Boolean);
 }
 
 /* ---------- Tipos del payload de Meta (subconjunto soportado) ---------- */

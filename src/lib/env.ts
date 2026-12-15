@@ -20,6 +20,12 @@ const envSchema = z.object({
     }),
   META_WEBHOOK_VERIFY_TOKEN: z.string().min(8),
   META_APP_SECRET: z.string().optional(),
+  /**
+   * Secretos de otras apps de Meta cuyos webhooks de WhatsApp también se
+   * aceptan, separados por coma. Caso: un negocio con su propia app de Meta
+   * (modo directo) apunta su webhook a esta instancia y firma con SU secreto.
+   */
+  META_EXTRA_APP_SECRETS: z.string().optional(),
   META_GRAPH_API_VERSION: z.string().default("v25.0"),
   META_GRAPH_BASE_URL: z.string().url().default("https://graph.facebook.com"),
   OPENROUTER_API_TOKEN: z.string().optional(),
