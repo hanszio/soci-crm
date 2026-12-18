@@ -67,6 +67,10 @@ del cliente.
   - El paquete de 8D/7N (USD 3 479) cuesta más que el de 19D (USD 2 379.99).
   - En la página "incluye" de Maras y Moray dice "INCA JUNGLE".
   - Camino Inca, Inca Jungle, Ausangate y Valle VIP marcan todos USD 479.
+- **Pendiente de Hans (2026-12-18):** está fijando los precios de los tours
+  full day y de algunos paquetes. Cuando termine, regenerar los PDF de
+  itinerarios (ES/EN/PT) con esos precios y cargarlos al catálogo. Hasta
+  entonces no se carga ningún PDF de itinerario.
 
 ## Verificación
 

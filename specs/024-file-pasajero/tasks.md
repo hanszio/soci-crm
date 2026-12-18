@@ -15,6 +15,8 @@
 ## Pendiente
 
 - [ ] Ejemplo real de file de Andean/Inkas (pedido a Hans) para ajustar campos.
+      Al 2026-12-18 la agencia aún no le pasa su formato de file. F2 espera ese
+      formato.
 - [ ] F2: acompañantes, documentos cifrados, pagos.
 - [ ] F3: PDF con logo (`@react-pdf/renderer`).
 - [ ] F4: memoria IA y promociones con vigencia.
