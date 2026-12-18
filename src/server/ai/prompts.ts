@@ -7,6 +7,7 @@ import {
 import { renderPassages } from "@/server/knowledge/prompt";
 import type { Passage } from "@/server/knowledge/retrieve";
 import { LANGUAGE_IN_PROMPT, LANGUAGES, type Lang } from "@/lib/languages";
+import { renderWarmth, TOURISM_PLAYBOOK, type OriginHint } from "@/server/ai/tourism";
 import type { KnownCustomer } from "@/server/contacts/house-profile";
 
 type AgentProfile = typeof schema.agentProfile.$inferSelect;
@@ -224,6 +225,11 @@ export function buildAgentSystemPrompt(input: {
   knownCustomer?: KnownCustomer | null;
   /** 024 — Lo que ya dice el File del pasajero (para no volver a preguntarlo). */
   travellerFile?: string | null;
+  /**
+   * 026 — De dónde es el cliente (dicho en el File, o pista del teléfono),
+   * para ajustar la calidez. Omitido, la calidez es la de la marca.
+   */
+  origin?: OriginHint | null;
 }): string {
   const { profile } = input;
   const stageNames = input.stages.map((s) => s.name).join(" | ");
@@ -284,6 +290,12 @@ export function buildAgentSystemPrompt(input: {
         ? 'Trato: tutea siempre al cliente (tú), en español neutro. Nunca uses voseo ("pensás", "querés", "tenés", "decime") ni modismos de un país.'
         : "Trato: habla siempre de usted al cliente.",
     profile.tone ? `Tono: ${profile.tone}` : null,
+    renderWarmth({
+      warmth: profile.warmth ?? "equilibrada",
+      playbook: profile.playbook ?? "general",
+      origin: input.origin ?? undefined,
+    }),
+    profile.playbook === "turismo" && !operations ? TOURISM_PLAYBOOK : null,
     profile.instructions ? `Instrucciones del negocio:\n${profile.instructions}` : null,
     profile.escalationRules
       ? `Reglas de escalado a humano:\n${profile.escalationRules}`

@@ -6,7 +6,7 @@ import { scoped } from "@/lib/db/tenant";
 import { moveLeadToStage as moveLeadThroughHistory } from "@/server/leads/stage-history";
 import { chatJson, type ChatMessage } from "@/lib/ai";
 import { sanitizeAiTraveller } from "@/lib/traveller";
-import { countryName } from "@/lib/countries";
+import { countriesFromPhone, countryName } from "@/lib/countries";
 import { updateTraveller } from "@/server/traveller";
 import { enqueue } from "@/server/jobs/queue";
 import { publish } from "@/server/events/bus";
@@ -34,6 +34,7 @@ import {
   type AgentActionType,
 } from "@/server/ai/actions";
 import { applyHandoff, matchesHandoffIntent } from "@/server/ai/handoff";
+import type { OriginHint } from "@/server/ai/tourism";
 import { buildAgentSystemPrompt, renderBusinessHours, renderKb, renderTravellerFile } from "@/server/ai/prompts";
 import { renderCatalog, renderCatalogContent } from "@/server/catalog/prompt";
 import { rankFichas } from "@/server/knowledge/fichas";
@@ -208,9 +209,11 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   const knownCustomer = conversation.isTest
     ? null
     : await loadKnownCustomer(organizationId, conversation.contactId, brandId).catch(() => null);
-  const travellerFile = await loadTravellerFile(organizationId, conversation.contactId).catch(
-    () => null
-  );
+  const traveller = await loadTravellerFile(organizationId, conversation.contactId).catch(() => null);
+  const travellerFile = traveller?.file ?? null;
+  // 026 — Procedencia para la calidez: la dicha en el File manda; el prefijo
+  // del teléfono es solo pista. En el Laboratorio no hay teléfono real.
+  const origin = traveller?.origin ?? null;
   const businessHours = branding
     ? renderBusinessHours({
         brandName: branding.name,
@@ -521,6 +524,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           operations,
           knownCustomer,
           travellerFile,
+          origin,
           businessHours: [brandAddress ? `Dirección de ${branding!.name}: ${brandAddress}` : null, businessHours]
             .filter(Boolean)
             .join("\n"),
@@ -994,6 +998,13 @@ async function persistTestOutbound(
  * Convierte el plan de Jev en una acción del agente. Null ⇒ que responda el
  * LLM (el plan era `llm`, o falta el dato para ejecutarlo).
  */
+/** 026 — Hasta cuánto se manda una ficha tal cual (≈ un mensaje de WhatsApp cómodo). */
+export const DIRECT_FICHA_MAX_CHARS = 450;
+
+export function fichaFitsDirect(answer: string): boolean {
+  return answer.trim().length <= DIRECT_FICHA_MAX_CHARS;
+}
+
 function materializePlan(
   plan: Plan,
   ctx: { say: Say; kb: (typeof schema.kbEntry.$inferSelect)[]; translated?: boolean }
@@ -1008,7 +1019,10 @@ function materializePlan(
       // redacta el modelo (que la recibe en el conocimiento y la traduce).
       if (ctx.translated) return null;
       const entry = ctx.kb.find((e) => e.id === plan.fichaId);
-      return entry?.answer ? { action: "reply", text: entry.answer } : null;
+      // 026 — Una ficha larga (el detalle completo de un tour) pegada tal cual
+      // es el error que más clientes ahuyenta: la redacta el modelo, que la
+      // tiene en el conocimiento y contesta solo lo que preguntaron.
+      return entry?.answer && fichaFitsDirect(entry.answer) ? { action: "reply", text: entry.answer } : null;
     }
     case "offer":
       return { action: "offer_slots", reply: ctx.say("ofrecer_horarios") };
@@ -1223,14 +1237,14 @@ async function moveLeadToStage(
 async function loadTravellerFile(
   organizationId: string,
   contactId: string
-): Promise<string | null> {
+): Promise<{ file: string | null; origin: OriginHint } | null> {
   const [c] = await getDb()
     .select()
     .from(schema.contact)
     .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
     .limit(1);
   if (!c) return null;
-  return renderTravellerFile({
+  const file = renderTravellerFile({
     treatment: c.treatment,
     firstName: c.firstName,
     lastName: c.lastName,
@@ -1238,6 +1252,10 @@ async function loadTravellerFile(
     email: c.email,
     extra: c.traveller ?? {},
   });
+  return {
+    file,
+    origin: { nationality: c.nationality, phoneCountries: countriesFromPhone(c.phone) },
+  };
 }
 
 async function saveAiTraveller(

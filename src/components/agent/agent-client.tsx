@@ -27,6 +27,8 @@ type Profile = {
   delayMaxSec: number;
   jevMode: "off" | "shadow" | "on";
   formality: "usted" | "tu";
+  playbook: "general" | "turismo";
+  warmth: "sobria" | "equilibrada" | "calida";
   guardMode: "off" | "shadow" | "on";
   allowedDomains: string[];
   maxReplyChars: number;
@@ -243,6 +245,40 @@ function ProfileSection({
             <option value="usted">De usted</option>
             <option value="tu">De tú</option>
           </select>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="agent-warmth">Calidez</Label>
+          <select
+            id="agent-warmth"
+            className="h-9 w-full rounded-sm border border-border bg-background px-2 text-sm"
+            value={form.warmth}
+            onChange={(e) => setForm({ ...form, warmth: e.target.value as Profile["warmth"] })}
+          >
+            <option value="sobria">Sobria: cortés y al grano</option>
+            <option value="equilibrada">Equilibrada: cordial sin exagerar</option>
+            <option value="calida">Cálida: cercana y entusiasta</option>
+          </select>
+          <p className="text-xs text-muted-foreground">
+            Es la base de esta marca. El agente la sube o la baja un poco según
+            cómo escribe el cliente y de dónde es, sin perder la cortesía.
+          </p>
+        </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="agent-playbook">Oficio del rubro</Label>
+          <select
+            id="agent-playbook"
+            className="h-9 w-full rounded-sm border border-border bg-background px-2 text-sm"
+            value={form.playbook}
+            onChange={(e) => setForm({ ...form, playbook: e.target.value as Profile["playbook"] })}
+          >
+            <option value="turismo">Agencia de turismo</option>
+            <option value="general">Ninguno (general)</option>
+          </select>
+          <p className="text-xs text-muted-foreground">
+            Buenas prácticas aprendidas de conversaciones reales de agencias:
+            qué preguntar, qué aclarar antes del pago, errores a evitar. No
+            cambia el tono ni inventa datos: esos salen de esta pantalla.
+          </p>
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="agent-language-primary">Idioma principal</Label>

@@ -19,7 +19,7 @@ const profile = {
   greeting: null,
   escalationMode: "cita" as const,
   delayMinSec: 10,
-  delayMaxSec: 300, jevMode: "off" as const, formality: "usted" as const, guardMode: "shadow" as const, allowedDomains: [] as string[], maxReplyChars: 900, languages: ["es"] as ("es" | "en" | "pt")[], brandId: "br_test",
+  delayMaxSec: 300, jevMode: "off" as const, formality: "usted" as const, playbook: "general" as const, warmth: "equilibrada" as const, guardMode: "shadow" as const, allowedDomains: [] as string[], maxReplyChars: 900, languages: ["es"] as ("es" | "en" | "pt")[], brandId: "br_test",
   createdAt: new Date(),
   updatedAt: new Date(),
 };
@@ -103,5 +103,36 @@ describe("021 — idioma del prompt", () => {
   it("en portugués igual", () => {
     const p = buildAgentSystemPrompt({ ...base, language: "pt", primaryLanguage: "es" });
     expect(p).toContain("Respondes SIEMPRE en portugués de Brasil");
+  });
+});
+
+describe("026 — oficio de turismo y calidez en el prompt", () => {
+  const base = { kb: [], stages: [{ name: "Nuevo" }] };
+
+  it("con perfil general y sin origen, el prompt no menciona calidez ni oficio", () => {
+    const p = buildAgentSystemPrompt({ ...base, profile });
+    expect(p).not.toContain("CALIDEZ");
+    expect(p).not.toContain("OFICIO DE AGENCIA");
+  });
+
+  it("una agencia de turismo lleva el oficio después de su propio tono", () => {
+    const p = buildAgentSystemPrompt({
+      ...base,
+      profile: { ...profile, tone: "sereno", playbook: "turismo" as const, warmth: "calida" as const },
+      origin: { nationality: "US" },
+    });
+    expect(p.indexOf("Tono: sereno")).toBeLessThan(p.indexOf("CALIDEZ"));
+    expect(p.indexOf("CALIDEZ")).toBeLessThan(p.indexOf("OFICIO DE AGENCIA"));
+    expect(p).toContain("Procedencia (el cliente dijo de dónde es: US)");
+  });
+
+  it("en modo operaciones no va el oficio de venta", () => {
+    const p = buildAgentSystemPrompt({
+      ...base,
+      profile: { ...profile, playbook: "turismo" as const },
+      operations: true,
+    });
+    expect(p).not.toContain("OFICIO DE AGENCIA");
+    expect(p).toContain("CALIDEZ");
   });
 });

@@ -855,6 +855,21 @@ export const agentProfile = pgTable(
     formality: text("formality", { enum: ["usted", "tu"] })
       .notNull()
       .default("usted"),
+    /**
+     * 026 — Oficio del rubro que se suma al prompt como REFERENCIA (no voz):
+     * `turismo` agrega lo aprendido de conversaciones reales de agencias.
+     * `general` no agrega nada (el prompt queda como antes).
+     */
+    playbook: text("playbook", { enum: ["general", "turismo"] })
+      .notNull()
+      .default("general"),
+    /**
+     * 026 — Calidez de base de ESTA marca. El agente la ajusta según la
+     * procedencia y la forma de escribir del cliente, sin bajar de la cortesía.
+     */
+    warmth: text("warmth", { enum: ["sobria", "equilibrada", "calida"] })
+      .notNull()
+      .default("equilibrada"),
     jevMode: text("jev_mode", { enum: ["off", "shadow", "on"] })
       .notNull()
       .default("off"),
