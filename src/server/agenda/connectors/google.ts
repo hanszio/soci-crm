@@ -250,9 +250,13 @@ export const googleConnector: AgendaConnector<GoogleCreds> = {
 
   async testConnection(creds): Promise<TestConnectionResult> {
     try {
+      // Se prueba con una lectura de eventos (maxResults=1), no con
+      // `calendars.get`: este exige un scope más amplio que `calendar.events`,
+      // el único que el conector pide. events.list responde además con el
+      // `summary` del calendario.
       const cal = (await googleFetch(
         creds,
-        `/calendars/${encodeURIComponent(creds.calendarId)}`
+        eventsPath(creds, "?maxResults=1&fields=summary")
       )) as { summary?: string } | null;
       return { ok: true, detail: cal?.summary };
     } catch (err) {
