@@ -5,6 +5,13 @@ import Link from "next/link";
 import { MessageSquareText, Pencil } from "lucide-react";
 import { ContactAvatar } from "@/components/avatar";
 import { BrandChip } from "@/components/brand-chip";
+import { BrandFilter, useBrandFilter, useBrands } from "@/components/brand-picker";
+import {
+  NationalityFilter,
+  countNationalities,
+  useNationalityFilter,
+} from "@/components/nationality-filter";
+import { countryFlag, countryName } from "@/lib/countries";
 import { ServiceForm } from "@/components/operations/service-form";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -17,7 +24,7 @@ type Operation = {
   id: string;
   stage: { name: string };
   brand: BrandRefDto;
-  contact: { id: string; name: string; phone: string | null };
+  contact: { id: string; name: string; phone: string | null; nationality?: string | null };
   conversationId: string | null;
   service: {
     startDate: string | null;
@@ -59,6 +66,16 @@ export function OperationsClient() {
   useEffect(() => {
     void refetch();
   }, [refetch]);
+  // 024 — Filtros de marca y nacionalidad (como en Bandeja y Pipeline).
+  const { brands, multi } = useBrands();
+  const brandFilter = useBrandFilter(brands);
+  const natFilter = useNationalityFilter();
+  const byBrand = (items: Operation[]) => items.filter((o) => brandFilter.visible(o.brand?.id));
+  const natCounts = countNationalities(
+    queue ? [...byBrand(queue.inProgress), ...byBrand(queue.upcoming)].map((o) => o.contact.nationality) : []
+  );
+  const shown = (items: Operation[]) =>
+    byBrand(items).filter((o) => natFilter.visible(o.contact.nationality));
 
   // Avisos del barrido y cambios de etapa. Como en la bandeja, tras reconectar
   // se vuelve a pedir todo: el servidor no repite eventos.
@@ -85,6 +102,17 @@ export function OperationsClient() {
       <header className="border-b px-4 py-3 sm:px-6 sm:py-4">
         <h2 className="text-[17px] font-bold tracking-tight">Operaciones</h2>
       </header>
+      <div className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2.5 sm:px-6">
+        {multi && brands && (
+          <BrandFilter brands={brands} selected={brandFilter.selected} onToggle={brandFilter.toggle} />
+        )}
+        <NationalityFilter
+          counts={natCounts}
+          selected={natFilter.selected}
+          onToggle={natFilter.toggle}
+          onClear={natFilter.clear}
+        />
+      </div>
 
       <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-6">
         {failed && (
@@ -100,13 +128,13 @@ export function OperationsClient() {
             <OperationList
               title="En curso"
               empty="No hay servicios en curso."
-              items={queue.inProgress}
+              items={shown(queue.inProgress)}
               onSaved={refetch}
             />
             <OperationList
               title="Próximos 7 días"
               empty="Nada empieza en los próximos 7 días."
-              items={queue.upcoming}
+              items={shown(queue.upcoming)}
               onSaved={refetch}
             />
           </>
@@ -168,6 +196,11 @@ function OperationRow({ item, onSaved }: { item: Operation; onSaved: () => void 
               </Link>
             ) : (
               <span className="truncate text-sm font-[650]">{contact.name}</span>
+            )}
+            {contact.nationality && (
+              <span className="text-xs" title={countryName(contact.nationality)}>
+                {countryFlag(contact.nationality)}
+              </span>
             )}
             <BrandChip brand={item.brand} showName className="text-xs text-text-2" />
             {daysLeft !== null && daysLeft >= 0 && (

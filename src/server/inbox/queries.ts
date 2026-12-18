@@ -196,6 +196,7 @@ export function serializeConversation(
       name: contact.name,
       phone: contact.phone,
       optedOutAt: contact.optedOutAt?.toISOString() ?? null,
+      nationality: contact.nationality ?? null,
     },
     stageName,
     spamAt: c.spamAt?.toISOString() ?? null,

@@ -4,6 +4,7 @@ import { scoped } from "@/lib/db/tenant";
 import { getDefaultBrand } from "@/server/brands";
 import { effectiveSource } from "@/server/contact-source";
 import type { FichaDto, PriorityValue } from "@/lib/types";
+import { serializeTraveller } from "@/server/traveller";
 
 export function serializeContact(
   c: typeof schema.contact.$inferSelect,
@@ -23,6 +24,7 @@ export function serializeContact(
     // Viaja siempre, aunque esté vacía: la pantalla necesita distinguir "aún
     // no la han llenado" de "este contacto no la trae".
     ficha: (c.ficha as FichaDto | null) ?? {},
+    traveller: serializeTraveller(c),
   };
 }
 

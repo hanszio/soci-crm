@@ -73,7 +73,12 @@ export const GET = withAuth(async (session) => {
     id: r.lead.id,
     stage: { id: r.stage.id, name: r.stage.name, kind: r.stage.kind },
     brand: brandRef(r.brand),
-    contact: { id: r.contact.id, name: r.contact.name, phone: r.contact.phone },
+    contact: {
+      id: r.contact.id,
+      name: r.contact.name,
+      phone: r.contact.phone,
+      nationality: r.contact.nationality,
+    },
     conversationId: r.conversationId,
     service: serviceDto(r.lead),
     daysLeft,

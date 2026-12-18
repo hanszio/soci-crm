@@ -222,6 +222,8 @@ export function buildAgentSystemPrompt(input: {
    * con otras marcas. Omitido, el prompt no cambia.
    */
   knownCustomer?: KnownCustomer | null;
+  /** 024 — Lo que ya dice el File del pasajero (para no volver a preguntarlo). */
+  travellerFile?: string | null;
 }): string {
   const { profile } = input;
   const stageNames = input.stages.map((s) => s.name).join(" | ");
@@ -261,6 +263,7 @@ export function buildAgentSystemPrompt(input: {
       : null,
     operations ? OPERATIONS_MODE : null,
     renderKnownCustomer(input.knownCustomer, input.brandName ?? null),
+    input.travellerFile ?? null,
     translated
       ? [
           `IDIOMA (obligatorio): el cliente escribe en ${LANGUAGE_IN_PROMPT[language]}. TODO texto que le llegue (text, reply, caption, farewell) va en ${LANGUAGE_IN_PROMPT[language]}, natural, como lo escribiría un hablante nativo.`,
@@ -312,6 +315,7 @@ export function buildAgentSystemPrompt(input: {
         ? []
         : ['- {"action":"move_stage","stage":"<nombre exacto de etapa>","reply":"..."} — mover el lead (reply opcional).']),
       '- {"action":"handoff","reason":"...","farewell":"..."} — escalar a un humano (farewell opcional para despedirte).',
+      'File del pasajero: CUALQUIER acción puede llevar además "traveller":{...} con lo que el cliente DIJO de sí mismo en esta conversación. Campos: treatment (sr|sra|srta|dr|dra), firstName, lastName, nationality (código ISO de 2 letras, p. ej. "BR"), email, preferredLanguage (es|en|pt), dieta, alergias, condicionFisica, preferencias. Ejemplo: {"action":"reply","text":"...","traveller":{"nationality":"BR","firstName":"José"}}. NUNCA deduzcas la nacionalidad del idioma, del nombre ni del teléfono: solo si el cliente dice de dónde es. Omite "traveller" si no dijo nada nuevo.',
       ...(input.catalog?.length
         ? [
             '- {"action":"send_product","itemId":"<id del CATÁLOGO>","caption":"...","reply":"..."} — enviar un archivo del catálogo (caption va con el archivo; reply, opcional, es un mensaje aparte después).',
@@ -373,4 +377,30 @@ export function buildJudgePrompt(input: {
   ].join("\n\n");
 
   return { system, user };
+}
+
+/**
+ * 024 — Resumen del File del pasajero para el prompt. Solo lo que ya se sabe:
+ * el agente no vuelve a preguntarlo y puede tratar al cliente como corresponde.
+ */
+export function renderTravellerFile(t: {
+  treatment: string | null;
+  firstName: string | null;
+  lastName: string | null;
+  nationalityName: string | null;
+  email: string | null;
+  extra: Record<string, string | undefined>;
+}): string | null {
+  const parts: string[] = [];
+  const name = [t.firstName, t.lastName].filter(Boolean).join(" ");
+  const treat = t.treatment ? `${t.treatment.charAt(0).toUpperCase()}${t.treatment.slice(1)}.` : null;
+  if (treat || name) parts.push(`trato: ${[treat, name].filter(Boolean).join(" ")}`);
+  if (t.nationalityName) parts.push(`nacionalidad: ${t.nationalityName}`);
+  if (t.email) parts.push("email: registrado");
+  if (t.extra.dieta) parts.push(`dieta: ${t.extra.dieta}`);
+  if (t.extra.alergias) parts.push(`alergias: ${t.extra.alergias}`);
+  if (t.extra.condicionFisica) parts.push(`condición física: ${t.extra.condicionFisica}`);
+  if (t.extra.preferencias) parts.push(`preferencias: ${t.extra.preferencias}`);
+  if (!parts.length) return null;
+  return `File del pasajero (ya registrado, no lo vuelvas a preguntar): ${parts.join(" · ")}.`;
 }

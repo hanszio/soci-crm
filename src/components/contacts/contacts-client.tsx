@@ -22,11 +22,15 @@ import { SOURCE_LABELS } from "@/server/contact-source";
 import { priorityRank } from "@/server/leads/priority";
 import { PriorityBadge } from "@/components/pipeline/priority-picker";
 import { NewContactDialog } from "./new-contact-dialog";
+import { BrandFilter, useBrandFilter, useBrands } from "@/components/brand-picker";
+import { NationalityFilter, useNationalityFilter } from "@/components/nationality-filter";
+import { countryFlag, countryName } from "@/lib/countries";
 import { StartConversation } from "./start-conversation";
 
 export function ContactsClient() {
   const router = useRouter();
   const [contacts, setContacts] = useState<ContactDto[]>([]);
+  const [natCounts, setNatCounts] = useState<Map<string, number>>(new Map());
   const [query, setQuery] = useState("");
   const [stage, setStage] = useState("all");
   const [stages, setStages] = useState<string[]>([]);
@@ -35,6 +39,12 @@ export function ContactsClient() {
   const [creando, setCreando] = useState(false);
   const [escribiendo, setEscribiendo] = useState<ContactDto | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // 024 — Filtros de marca y nacionalidad, compartidos con las otras pantallas.
+  const { brands, multi } = useBrands();
+  const brandFilter = useBrandFilter(brands);
+  const natFilter = useNationalityFilter();
+  const brandKey = brandFilter.selected.join(",");
+  const natKey = natFilter.selected.join(",");
 
   // Mismo rescate que en la Bandeja: lo tecleado antes de que hidrate el JS
   // se perdía en silencio. Ver conversation-list.tsx.
@@ -57,9 +67,15 @@ export function ContactsClient() {
     if (query.trim()) params.set("q", query.trim());
     if (stage !== "all") params.set("stage", stage);
     if (showArchived) params.set("archived", "true");
+    if (brandKey) params.set("brands", brandKey);
+    if (natKey) params.set("nationality", natKey);
     const res = await fetch(`/api/contacts?${params}`).catch(() => null);
     if (!res?.ok) return;
-    const data = (await res.json()) as { contacts: ContactDto[] };
+    const data = (await res.json()) as {
+      contacts: ContactDto[];
+      nationalities?: Record<string, number>;
+    };
+    setNatCounts(new Map(Object.entries(data.nationalities ?? {})));
     // A quién llamar primero: alta arriba, sin prioridad al final. El orden lo
     // decide esta lista, no el servidor, porque es una preferencia de trabajo y
     // no un dato del contacto.
@@ -68,7 +84,7 @@ export function ContactsClient() {
         (a, b) => priorityRank(a.priority ?? null) - priorityRank(b.priority ?? null)
       )
     );
-  }, [query, stage, showArchived]);
+  }, [query, stage, showArchived, brandKey, natKey]);
 
   useEffect(() => {
     const t = setTimeout(() => void refetch(), 250);
@@ -132,18 +148,30 @@ export function ContactsClient() {
           </div>
         </div>
       </header>
+      <div className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2.5 sm:px-6">
+        {multi && brands && (
+          <BrandFilter brands={brands} selected={brandFilter.selected} onToggle={brandFilter.toggle} />
+        )}
+        <NationalityFilter
+          counts={natCounts}
+          selected={natFilter.selected}
+          onToggle={natFilter.toggle}
+          onClear={natFilter.clear}
+        />
+      </div>
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-6">
         {contacts.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-            {query.trim() || stage !== "all" ? (
+            {query.trim() || stage !== "all" || natKey || brandKey ? (
               <>
                 <p className="text-sm font-medium">Sin resultados</p>
                 <p className="max-w-sm text-xs text-muted-foreground">
                   Nadie coincide con
                   {query.trim() ? ` «${query.trim()}»` : ""}
                   {query.trim() && stage !== "all" ? " en" : ""}
-                  {stage !== "all" ? ` la etapa «${stage}»` : ""}.
+                  {stage !== "all" ? ` la etapa «${stage}»` : ""}
+                  {natKey || brandKey ? " con los filtros elegidos" : ""}.
                 </p>
               </>
             ) : (
@@ -168,9 +196,14 @@ export function ContactsClient() {
                     renglón en el teléfono en vez de exprimir el nombre. */}
                 <div className="min-w-[60%] flex-1 sm:min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-sm font-medium">
+                    <Link href={`/contacts/${c.id}`} className="truncate text-sm font-medium hover:underline">
                       {c.name}
-                    </span>
+                    </Link>
+                    {c.traveller?.nationality && (
+                      <span className="text-xs" title={countryName(c.traveller.nationality)}>
+                        {countryFlag(c.traveller.nationality)}
+                      </span>
+                    )}
                     {c.priority && <PriorityBadge value={c.priority} />}
                     {c.stageName && (
                       <Badge variant="outline">{c.stageName}</Badge>

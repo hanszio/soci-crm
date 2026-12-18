@@ -5,6 +5,9 @@ import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
 import { moveLeadToStage as moveLeadThroughHistory } from "@/server/leads/stage-history";
 import { chatJson, type ChatMessage } from "@/lib/ai";
+import { sanitizeAiTraveller } from "@/lib/traveller";
+import { countryName } from "@/lib/countries";
+import { updateTraveller } from "@/server/traveller";
 import { enqueue } from "@/server/jobs/queue";
 import { publish } from "@/server/events/bus";
 import { isWindowOpen } from "@/server/inbox/window";
@@ -31,7 +34,7 @@ import {
   type AgentActionType,
 } from "@/server/ai/actions";
 import { applyHandoff, matchesHandoffIntent } from "@/server/ai/handoff";
-import { buildAgentSystemPrompt, renderBusinessHours, renderKb } from "@/server/ai/prompts";
+import { buildAgentSystemPrompt, renderBusinessHours, renderKb, renderTravellerFile } from "@/server/ai/prompts";
 import { renderCatalog, renderCatalogContent } from "@/server/catalog/prompt";
 import { rankFichas } from "@/server/knowledge/fichas";
 import { gradePassages, MAX_EVIDENCE, MAX_GRADED, selectEvidence, summarizeGrades } from "@/server/knowledge/grade";
@@ -205,6 +208,9 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   const knownCustomer = conversation.isTest
     ? null
     : await loadKnownCustomer(organizationId, conversation.contactId, brandId).catch(() => null);
+  const travellerFile = await loadTravellerFile(organizationId, conversation.contactId).catch(
+    () => null
+  );
   const businessHours = branding
     ? renderBusinessHours({
         brandName: branding.name,
@@ -514,6 +520,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           brandName: branding?.multiBrand ? branding.name : null,
           operations,
           knownCustomer,
+          travellerFile,
           businessHours: [brandAddress ? `Dirección de ${branding!.name}: ${brandAddress}` : null, businessHours]
             .filter(Boolean)
             .join("\n"),
@@ -666,6 +673,9 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         }
       }
     }
+    // 024 — Lo que el cliente dijo de sí mismo va al File. Best-effort: anotar
+    // la nacionalidad jamás puede costar la respuesta.
+    await saveAiTraveller(organizationId, conversation.contactId, conversationId, result.data.traveller);
     await markDecision(decisionId, {
       llmAction: result.data.action,
       ...(retrievalLog ? { retrieval: retrievalLog } : {}),
@@ -1208,6 +1218,47 @@ async function moveLeadToStage(
     // perdida, la puerta lo rechaza y el lead se queda donde está — mejor eso
     // que un motivo inventado.
   });
+}
+
+async function loadTravellerFile(
+  organizationId: string,
+  contactId: string
+): Promise<string | null> {
+  const [c] = await getDb()
+    .select()
+    .from(schema.contact)
+    .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
+    .limit(1);
+  if (!c) return null;
+  return renderTravellerFile({
+    treatment: c.treatment,
+    firstName: c.firstName,
+    lastName: c.lastName,
+    nationalityName: c.nationality ? countryName(c.nationality) : null,
+    email: c.email,
+    extra: c.traveller ?? {},
+  });
+}
+
+async function saveAiTraveller(
+  organizationId: string,
+  contactId: string,
+  conversationId: string,
+  raw: unknown
+): Promise<void> {
+  const patch = sanitizeAiTraveller(raw);
+  if (!patch) return;
+  try {
+    const res = await updateTraveller({ organizationId, contactId, patch, writer: "ia" });
+    if (res && res.changed.length) {
+      publish(organizationId, {
+        type: "conversation.updated",
+        data: { conversation: { id: conversationId } },
+      });
+    }
+  } catch (err) {
+    console.warn("[agente] no se pudo guardar el File del pasajero", err);
+  }
 }
 
 async function appendLeadNote(

@@ -47,6 +47,8 @@ const prefixes = {
   // 023 — marcas
   brand: "br",
   memberBrand: "mb",
+  // 024 — File del pasajero
+  trip: "tr",
 } as const;
 
 export type IdKind = keyof typeof prefixes;

@@ -6,6 +6,7 @@ import { MessageSquareText, X } from "lucide-react";
 import type {
   ContactHouseDto,
   FichaDto,
+  TravellerDto,
   FichaValue,
   PriorityValue,
   StageDto,
@@ -14,6 +15,7 @@ import { formatMoneyCents, parseMoneyToCents } from "@/lib/money";
 import { cn, formatPhone } from "@/lib/utils";
 import { ContactAvatar } from "@/components/avatar";
 import { HouseBadge, HouseDeals } from "@/components/brand-chip";
+import { EMPTY_TRAVELLER, FilePanel } from "@/components/file/file-panel";
 import { FichaPanel } from "@/components/ficha-panel";
 import { ServiceForm } from "@/components/operations/service-form";
 import { Button } from "@/components/ui/button";
@@ -49,6 +51,10 @@ export function LeadDrawer({
   onPriority: (value: PriorityValue | null) => void;
 }) {
   const [ficha, setFicha] = useState<FichaDto>({});
+  // 024 — Titular del File del pasajero.
+  const [traveller, setTraveller] = useState<TravellerDto>(EMPTY_TRAVELLER);
+  const [phone, setPhone] = useState<string | null>(null);
+  const [fileKey, setFileKey] = useState(0);
   // 10c: sus tratos en todas las marcas (cliente de la casa).
   const [house, setHouse] = useState<ContactHouseDto | null>(null);
   const [monto, setMonto] = useState("");
@@ -65,6 +71,9 @@ export function LeadDrawer({
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     setFicha(detail?.contact?.ficha ?? {});
+    setTraveller(detail?.contact?.traveller ?? EMPTY_TRAVELLER);
+    setPhone(detail?.contact?.phone ?? null);
+    setFileKey((k) => k + 1);
     setHouse(detail?.house ?? null);
   }, [contactId, brandId]);
 
@@ -282,8 +291,15 @@ export function LeadDrawer({
             <ServiceForm key={lead.id} leadId={lead.id} />
           </section>
 
-          {/* Qué se sabe */}
-          <FichaPanel ficha={ficha} onSave={guardarFicha} />
+          {/* 024 — File del pasajero y, al final, los datos libres */}
+          <FilePanel
+            contactId={contactId}
+            phone={phone}
+            traveller={traveller}
+            onSaved={setTraveller}
+            refreshKey={fileKey}
+          />
+          <FichaPanel ficha={ficha} onSave={guardarFicha} title="Otros datos" />
         </div>
       </aside>
     </>

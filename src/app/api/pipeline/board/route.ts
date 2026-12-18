@@ -83,6 +83,7 @@ export const GET = withAuth(async (session) => {
         id: r.contact.id,
         name: r.contact.name,
         phone: r.contact.phone,
+        nationality: r.contact.nationality,
       },
       conversationId: r.conversationId,
       brand: brandRef(r.brand),

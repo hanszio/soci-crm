@@ -1,4 +1,5 @@
 import { eq } from "drizzle-orm";
+import { serializeTraveller } from "@/server/traveller";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
 import { apiError } from "@/lib/api";
@@ -165,6 +166,8 @@ export async function GET(req: Request) {
       channel: contact.channel,
       phone: contact.phone,
       ficha: serializeFicha(contact),
+      /** 024 — Titular del File del pasajero (aditivo). */
+      traveller: serializeTraveller(contact),
     },
     conversation: {
       id: conversation.id,

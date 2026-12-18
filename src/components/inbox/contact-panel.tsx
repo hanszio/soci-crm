@@ -5,6 +5,7 @@ import Link from "next/link";
 import { BellOff, Check, ChevronRight, Sparkles, UserRound } from "lucide-react";
 import type {
   ContactHouseDto,
+  TravellerDto,
   ConversationDto,
   FichaDto,
   FichaValue,
@@ -14,6 +15,7 @@ import { cn, formatPhone } from "@/lib/utils";
 import { ContactAvatar } from "@/components/avatar";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { EMPTY_TRAVELLER, FilePanel } from "@/components/file/file-panel";
 import { FichaPanel } from "@/components/ficha-panel";
 import { HouseDeals } from "@/components/brand-chip";
 import { ContactDataSection } from "./contact-data-section";
@@ -59,6 +61,10 @@ export function ContactPanel({
   const [leadId, setLeadId] = useState<string | null>(null);
   // 10c: sus tratos en todas las marcas (cliente de la casa).
   const [house, setHouse] = useState<ContactHouseDto | null>(null);
+  // 024 — Titular del File del pasajero.
+  const [traveller, setTraveller] = useState<TravellerDto>(EMPTY_TRAVELLER);
+  const [phone, setPhone] = useState<string | null>(null);
+  const [fileKey, setFileKey] = useState(0);
   // Estado global del agente: sin esto, el toggle "Respondiendo" mentiría
   // cuando el agente aún no se ha configurado/encendido.
   const [agentEnabled, setAgentEnabled] = useState(false);
@@ -90,6 +96,8 @@ export function ContactPanel({
     if (detail) {
       setNotes(detail.contact?.notes ?? "");
       setFicha(detail.contact?.ficha ?? {});
+      setTraveller(detail.contact?.traveller ?? EMPTY_TRAVELLER);
+      setPhone(detail.contact?.phone ?? null);
       setCurrentStageId(detail.stage?.id ?? null);
       setLeadId(detail.lead?.id ?? null);
       setHouse(detail.house ?? null);
@@ -113,6 +121,8 @@ export function ContactPanel({
       // conversación ocurre, y verla aparecer sola es justo para lo que sirve.
       // No pisa una edición a medias — el borrador vive dentro del panel.
       setFicha(detail.contact?.ficha ?? {});
+      setTraveller(detail.contact?.traveller ?? EMPTY_TRAVELLER);
+      setFileKey((k) => k + 1);
       setCurrentStageId(detail.stage?.id ?? null);
       setLeadId(detail.lead?.id ?? null);
       setHouse(detail.house ?? null);
@@ -408,7 +418,14 @@ export function ContactPanel({
 
         {/* Ficha: lo que se SABE del lead. Va antes de Notas —lo que alguien
             OPINA— porque es lo que se consulta a mitad de una conversación. */}
-        <FichaPanel ficha={ficha} onSave={saveFicha} />
+        <FilePanel
+          contactId={contactId}
+          phone={phone}
+          traveller={traveller}
+          onSaved={setTraveller}
+          refreshKey={fileKey}
+        />
+        <FichaPanel ficha={ficha} onSave={saveFicha} title="Otros datos" />
 
         {canManageData && (
           <ContactDataSection

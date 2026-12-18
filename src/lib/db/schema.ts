@@ -173,6 +173,17 @@ export const invitation = pgTable("invitation", {
     .references(() => user.id, { onDelete: "cascade" }),
 });
 
+/** 024 — File del pasajero. */
+export const TREATMENTS = ["sr", "sra", "srta", "dr", "dra"] as const;
+export const NATIONALITY_SOURCES = ["cliente", "manual", "telefono"] as const;
+export const TRIP_STATUSES = ["confirmado", "realizado", "cancelado"] as const;
+export type TravellerExtra = {
+  dieta?: string;
+  alergias?: string;
+  condicionFisica?: string;
+  preferencias?: string;
+};
+
 /* ============================================================
  * Dominio (toda tabla lleva organization_id NOT NULL + índice org-first)
  * ============================================================ */
@@ -229,6 +240,23 @@ export const contact = pgTable(
     source: text("source", {
       enum: ["anuncio", "organico", "referido", "conocido", "otro"],
     }),
+    /*
+     * 024 — File del pasajero: datos del titular con forma fija, para poder
+     * filtrar y contar (la `ficha` libre sigue existiendo como "Otros datos").
+     */
+    treatment: text("treatment", { enum: TREATMENTS }),
+    firstName: text("first_name"),
+    lastName: text("last_name"),
+    /** ISO 3166-1 alfa-2 en mayúsculas (`PE`, `BR`…). */
+    nationality: text("nationality"),
+    /** cliente = lo dijo en el chat (IA) · manual = el asesor (manda) · telefono = sugerencia aceptada. */
+    nationalitySource: text("nationality_source", { enum: NATIONALITY_SOURCES }),
+    email: text("email"),
+    preferredLanguage: text("preferred_language", { enum: ["es", "en", "pt"] }),
+    /** Salud y preferencias (dieta, alergias…). Forma validada en `lib/traveller`. */
+    traveller: jsonb("traveller").$type<TravellerExtra>(),
+    /** Qué campos escribió una persona: la IA no los pisa. */
+    travellerManual: jsonb("traveller_manual").$type<string[]>(),
     archivedAt: timestamp("archived_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -243,6 +271,38 @@ export const contact = pgTable(
     ),
     index("contact_org_wa_user_id_idx").on(t.organizationId, t.waUserId),
     index("contact_org_name_idx").on(t.organizationId, t.name),
+    index("contact_org_nationality_idx").on(t.organizationId, t.nationality),
+  ]
+);
+
+/** 024 — Un viaje del pasajero. El lead es la oportunidad activa; el viaje queda en historia. */
+export const trip = pgTable(
+  "trip",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id").references(() => brand.id),
+    contactId: text("contact_id")
+      .notNull()
+      .references(() => contact.id, { onDelete: "cascade" }),
+    leadId: text("lead_id").references(() => lead.id, { onDelete: "set null" }),
+    title: text("title"),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }),
+    pax: integer("pax"),
+    amountCents: integer("amount_cents"),
+    currency: text("currency"),
+    status: text("status", { enum: TRIP_STATUSES }).notNull().default("confirmado"),
+    details: jsonb("details").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("trip_org_contact_idx").on(t.organizationId, t.contactId, t.startDate),
+    // Un viaje por lead y fecha de inicio: sincronizar dos veces no duplica.
+    uniqueIndex("trip_lead_start_uq").on(t.leadId, t.startDate),
   ]
 );
 

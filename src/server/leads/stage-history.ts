@@ -5,6 +5,7 @@ import { scoped } from "@/lib/db/tenant";
 import type { LossReason, StageChangeSource, StageKind } from "@/lib/types";
 import { reportStageChange } from "@/server/attribution/conversions";
 import { isBackwardServiceMove } from "@/server/leads/service-dates";
+import { syncTripForLead } from "@/server/trips";
 
 /**
  * La ÚNICA puerta que escribe `lead.stage_id`.
@@ -153,6 +154,10 @@ export async function moveLeadToStage(input: MoveInput): Promise<MoveResult> {
         lossNote: target.kind === "lost" ? input.lossNote ?? null : null,
       });
     }
+
+    // 024 — El viaje del File se sincroniza en la misma transacción: vender,
+    // empezar o terminar el servicio deja su huella aunque el lead se reutilice.
+    await syncTripForLead(tx, leadRow, target.kind);
 
     return { ok: true as const, lead: leadRow, changed };
   });

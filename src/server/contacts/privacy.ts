@@ -1,4 +1,6 @@
 import { unlink } from "node:fs/promises";
+import { serializeTraveller } from "@/server/traveller";
+import { listTripsForContact } from "@/server/trips";
 import { eq, gte, inArray } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
@@ -25,6 +27,8 @@ export type ContactExport = {
   /** 023: todos los leads del contacto, uno por marca. */
   leads: Record<string, unknown>[];
   stageHistory: Record<string, unknown>[];
+  /** 024 — Viajes del File del pasajero. */
+  trips: Record<string, unknown>[];
   conversations: {
     id: string;
     channel: string;
@@ -187,6 +191,7 @@ export async function exportContact(
       name: contact.name,
       notes: contact.notes,
       ficha: contact.ficha ?? {},
+      traveller: serializeTraveller(contact),
       source: contact.source,
       optedOutAt: contact.optedOutAt?.toISOString() ?? null,
       optedOutSource: contact.optedOutSource,
@@ -197,6 +202,7 @@ export async function exportContact(
     lead: leadRows[0] ? { ...leadRows[0] } : null,
     leads: leadRows.map((l) => ({ ...l })),
     stageHistory: stageHistory.map((e) => ({ ...e })),
+    trips: (await listTripsForContact(organizationId, contact.id)).map((t) => ({ ...t })),
     conversations: convs.map((c) => ({
       id: c.id,
       channel: c.channel,

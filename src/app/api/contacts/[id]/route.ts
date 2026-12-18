@@ -17,6 +17,8 @@ import {
   serializeContact,
 } from "@/server/contacts";
 import { upsertFicha } from "@/server/bot/ficha";
+import { travellerPatchSchema } from "@/lib/traveller";
+import { updateTraveller } from "@/server/traveller";
 
 export const dynamic = "force-dynamic";
 
@@ -88,6 +90,8 @@ const patchSchema = z.object({
    * borrara lo recién descubierto al otro.
    */
   ficha: z.record(z.unknown()).optional(),
+  /** 024 — Parche del titular del File. Lo que escribe una persona manda sobre la IA. */
+  traveller: travellerPatchSchema.optional(),
 });
 
 export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
@@ -106,6 +110,16 @@ export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
       organizationId: session.organizationId,
       contactId: id,
       ficha: body.data.ficha,
+    });
+    if (!res) return apiError(404, "not_found", "Contacto no encontrado");
+  }
+
+  if (body.data.traveller !== undefined) {
+    const res = await updateTraveller({
+      organizationId: session.organizationId,
+      contactId: id,
+      patch: body.data.traveller,
+      writer: "manual",
     });
     if (!res) return apiError(404, "not_found", "Contacto no encontrado");
   }

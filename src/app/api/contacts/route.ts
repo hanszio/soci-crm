@@ -1,4 +1,8 @@
-import { desc, eq, inArray, or, sql } from "drizzle-orm";
+import { desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { normalizeCountryCode } from "@/lib/countries";
+
+/** 024 — Mismo valor que usa el filtro del cliente para "sin nacionalidad". */
+const NO_NATIONALITY = "__none";
 import {
   allowedBrandIds,
   contactInBrands,
@@ -31,6 +35,17 @@ export const GET = withAuth(async (session, req: Request) => {
   const q = url.searchParams.get("q")?.trim();
   const stage = url.searchParams.get("stage")?.trim();
   const includeArchived = url.searchParams.get("archived") === "true";
+  // 024 — Filtros por nacionalidad (ISO, `__none` = sin registrar) y por marca.
+  const nationalityParam = (url.searchParams.get("nationality") ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const wantNone = nationalityParam.includes(NO_NATIONALITY);
+  const wantCodes = nationalityParam.map(normalizeCountryCode).filter((x): x is string => !!x);
+  const brandParam = (url.searchParams.get("brands") ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
 
   const db = getDb();
   // 023: un usuario limitado a ciertas marcas solo ve los contactos que tienen
@@ -95,20 +110,44 @@ export const GET = withAuth(async (session, req: Request) => {
     : null;
   if (stageContactIds?.length === 0) return Response.json({ contacts: [] });
 
-  const rows = await db
-    .select()
-    .from(schema.contact)
-    .where(
-      scoped(
-        schema.contact.organizationId,
-        session.organizationId,
-        search,
-        stageContactIds ? inArray(schema.contact.id, stageContactIds) : undefined,
-        allowed ? contactInBrands(allowed) : undefined
-      )
-    )
-    .orderBy(desc(schema.contact.updatedAt))
-    .limit(200);
+  // Marcas pedidas: solo las que el usuario puede ver.
+  const brandIds = brandParam.length
+    ? brandParam.filter((id) => !allowed || allowed.includes(id))
+    : null;
+  if (brandIds && brandIds.length === 0) return Response.json({ contacts: [], nationalities: {} });
+
+  const base = [
+    search,
+    stageContactIds ? inArray(schema.contact.id, stageContactIds) : undefined,
+    allowed ? contactInBrands(allowed) : undefined,
+    brandIds ? contactInBrands(brandIds) : undefined,
+    includeArchived ? undefined : isNull(schema.contact.archivedAt),
+  ];
+  const nationalityCond =
+    wantCodes.length || wantNone
+      ? or(
+          wantCodes.length ? inArray(schema.contact.nationality, wantCodes) : undefined,
+          wantNone ? isNull(schema.contact.nationality) : undefined
+        )
+      : undefined;
+
+  const [rows, natRows] = await Promise.all([
+    db
+      .select()
+      .from(schema.contact)
+      .where(scoped(schema.contact.organizationId, session.organizationId, ...base, nationalityCond))
+      .orderBy(desc(schema.contact.updatedAt))
+      .limit(200),
+    // Conteo por nacionalidad con los MISMOS filtros salvo la nacionalidad:
+    // el selector muestra cuántos hay de cada país en lo que se está mirando.
+    db
+      .select({ nationality: schema.contact.nationality, n: sql<number>`count(*)::int` })
+      .from(schema.contact)
+      .where(scoped(schema.contact.organizationId, session.organizationId, ...base))
+      .groupBy(schema.contact.nationality),
+  ]);
+  const nationalities: Record<string, number> = {};
+  for (const r of natRows) nationalities[r.nationality ?? NO_NATIONALITY] = r.n;
 
   const contacts = rows
     .filter((c) => includeArchived || !c.archivedAt)
@@ -119,7 +158,7 @@ export const GET = withAuth(async (session, req: Request) => {
         priorityByContact.get(c.id) ?? null
       )
     );
-  return Response.json({ contacts });
+  return Response.json({ contacts, nationalities });
 });
 
 const createSchema = z.object({

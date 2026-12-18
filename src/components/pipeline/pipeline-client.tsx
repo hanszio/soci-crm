@@ -1,5 +1,11 @@
 "use client";
 
+import { countryFlag, countryName } from "@/lib/countries";
+import {
+  NationalityFilter,
+  countNationalities,
+  useNationalityFilter,
+} from "@/components/nationality-filter";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import {
@@ -44,7 +50,7 @@ export type BoardLead = {
   stageId: string;
   position: number;
   lastActivityAt: string | null;
-  contact: { id: string; name: string; phone: string | null };
+  contact: { id: string; name: string; phone: string | null; nationality?: string | null };
   conversationId: string | null;
   amountCents: number | null;
   currency: string | null;
@@ -78,7 +84,10 @@ export function PipelineClient() {
   const abierto = leads.find((l) => l.id === abiertoId) ?? null;
   const { brands, multi } = useBrands();
   const brandFilter = useBrandFilter(brands);
-  const visibles = leads.filter((l) => brandFilter.visible(l.brand?.id));
+  const natFilter = useNationalityFilter();
+  const byBrand = leads.filter((l) => brandFilter.visible(l.brand?.id));
+  const natCounts = countNationalities(byBrand.map((l) => l.contact.nationality));
+  const visibles = byBrand.filter((l) => natFilter.visible(l.contact.nationality));
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
@@ -199,13 +208,23 @@ export function PipelineClient() {
         </Button>
       </header>
 
-      {multi && brands && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 sm:px-6">
-          <BrandFilter
-            brands={brands}
-            selected={brandFilter.selected}
-            onToggle={brandFilter.toggle}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 sm:px-6">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {multi && brands && (
+            <BrandFilter
+              brands={brands}
+              selected={brandFilter.selected}
+              onToggle={brandFilter.toggle}
+            />
+          )}
+          <NationalityFilter
+            counts={natCounts}
+            selected={natFilter.selected}
+            onToggle={natFilter.toggle}
+            onClear={natFilter.clear}
           />
+        </div>
+        {multi && brands && (
           <BoardTotals
             brands={brands.filter((b) => brandFilter.visible(b.id))}
             leads={visibles.filter(
@@ -213,8 +232,8 @@ export function PipelineClient() {
             )}
             currency={currency}
           />
-        </div>
-      )}
+        )}
+      </div>
 
       {/* El tablero se arrastra en horizontal; en el teléfono cada columna
           se detiene en su sitio (snap) para no quedar a medio camino. */}
@@ -524,6 +543,11 @@ function LeadCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <p className="truncate text-sm font-semibold">{lead.contact.name}</p>
+            {lead.contact.nationality && (
+              <span className="shrink-0 text-xs" title={countryName(lead.contact.nationality)}>
+                {countryFlag(lead.contact.nationality)}
+              </span>
+            )}
             {lead.priority && <PriorityBadge value={lead.priority} />}
           </div>
           <HouseBadge house={lead.house} />

@@ -123,6 +123,7 @@ const db: FakeDb = {
 
 vi.mock("@/server/guard/log", () => ({ logGuardEvent }));
 vi.mock("@/server/jobs/queue", () => ({ cancelQueued }));
+vi.mock("@/server/trips", () => ({ listTripsForContact: vi.fn(async () => []) }));
 vi.mock("@/server/agenda/service", () => ({ cancelBooking }));
 vi.mock("node:fs/promises", () => ({ unlink }));
 vi.mock("@/server/whatsapp/media", () => ({

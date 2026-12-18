@@ -12,6 +12,12 @@ import {
   type BrandDto,
 } from "@/components/brand-picker";
 import { matchesQuery } from "@/lib/search";
+import { countryFlag, countryName } from "@/lib/countries";
+import {
+  NationalityFilter,
+  countNationalities,
+  useNationalityFilter,
+} from "@/components/nationality-filter";
 import { cn } from "@/lib/utils";
 import { ContactAvatar } from "@/components/avatar";
 import { Button } from "@/components/ui/button";
@@ -104,7 +110,10 @@ export function ConversationList({
   const all = conversationsProp ?? [];
   const multiBrand = (brands?.length ?? 0) > 1;
   const brandFilter = useBrandFilter(brands);
-  const conversations = all.filter((c) => brandFilter.visible(c.brand?.id));
+  const natFilter = useNationalityFilter();
+  const byBrand = all.filter((c) => brandFilter.visible(c.brand?.id));
+  const natCounts = countNationalities(byBrand.map((c) => c.contact.nationality));
+  const conversations = byBrand.filter((c) => natFilter.visible(c.contact.nationality));
   // Solo NOMBRE y TELÉFONO, como cualquier filtro de contactos. Antes también
   // miraba el preview, y como el agente nombra al dueño en sus propios
   // mensajes, buscar ese nombre devolvía media bandeja. Encima era una
@@ -216,14 +225,21 @@ export function ConversationList({
             </button>
           )}
         </div>
-        {multiBrand && brands && (
-          <BrandFilter
-            brands={brands}
-            selected={brandFilter.selected}
-            onToggle={brandFilter.toggle}
-            className="mt-2.5"
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+          {multiBrand && brands && (
+            <BrandFilter
+              brands={brands}
+              selected={brandFilter.selected}
+              onToggle={brandFilter.toggle}
+            />
+          )}
+          <NationalityFilter
+            counts={natCounts}
+            selected={natFilter.selected}
+            onToggle={natFilter.toggle}
+            onClear={natFilter.clear}
           />
-        )}
+        </div>
       </header>
 
       <div className="flex items-center gap-1.5 border-b px-4 py-2.5">
@@ -326,6 +342,11 @@ export function ConversationList({
                           >
                             {c.contact.name}
                           </span>
+                          {c.contact.nationality && (
+                            <span className="shrink-0 text-xs" title={countryName(c.contact.nationality)}>
+                              {countryFlag(c.contact.nationality)}
+                            </span>
+                          )}
                         </span>
                         <span
                           className={cn(

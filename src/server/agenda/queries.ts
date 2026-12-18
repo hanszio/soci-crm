@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
 import { partsInTz } from "@/lib/time/slots";
@@ -17,7 +17,9 @@ export type BookingListItem = {
   date: string;
   time: string;
   weekday: string;
-  contact: { id: string; name: string } | null;
+  contact: { id: string; name: string; nationality: string | null } | null;
+  /** 023/024 — Marca de la cita (para el filtro de marca). */
+  brandId: string;
   conversationId: string | null;
   modality: "presencial" | "llamada" | "videollamada";
   /** Con qué conector nació la entrega de esta cita. */
@@ -29,24 +31,37 @@ export type BookingListItem = {
   notes: string | null;
 };
 
+/**
+ * `allowedBrandIds`: null = todas; una lista = solo las citas de esas marcas
+ * (lo que devuelve `allowedBrandIds(session)`). Una cita sin marca cuenta como
+ * de la marca por defecto.
+ */
 export async function listBookings(
-  organizationId: string
+  organizationId: string,
+  allowedBrandIds: string[] | null = null
 ): Promise<BookingListItem[]> {
   const db = getDb();
+  const fallback = (await getDefaultBrand(organizationId)).id;
+  const brandCond = allowedBrandIds
+    ? or(
+        inArray(schema.booking.brandId, allowedBrandIds.length ? allowedBrandIds : ["__none__"]),
+        allowedBrandIds.includes(fallback) ? isNull(schema.booking.brandId) : undefined
+      )
+    : undefined;
   const rows = await db
     .select({
       booking: schema.booking,
       contactId: schema.contact.id,
       contactName: schema.contact.name,
+      contactNationality: schema.contact.nationality,
     })
     .from(schema.booking)
     .leftJoin(schema.contact, eq(schema.booking.contactId, schema.contact.id))
-    .where(scoped(schema.booking.organizationId, organizationId))
+    .where(scoped(schema.booking.organizationId, organizationId, brandCond))
     .orderBy(desc(schema.booking.scheduledAt))
     .limit(200);
 
   // 023: cada cita se muestra en la zona horaria de la agenda de su marca.
-  const fallback = (await getDefaultBrand(organizationId)).id;
   const timezones = new Map<string, string>();
   for (const r of rows) {
     const brandId = r.booking.brandId ?? fallback;
@@ -71,8 +86,9 @@ export async function listBookings(
       time: parts.time,
       weekday: parts.weekday,
       contact: r.contactId
-        ? { id: r.contactId, name: r.contactName ?? "" }
+        ? { id: r.contactId, name: r.contactName ?? "", nationality: r.contactNationality ?? null }
         : null,
+      brandId: r.booking.brandId ?? fallback,
       conversationId: r.booking.conversationId,
       modality: r.booking.modality ?? "videollamada",
       connector: r.booking.connector,

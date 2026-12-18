@@ -197,6 +197,13 @@
       "when": 1796766859267,
       "tag": "0027_pin_numero_nuevo",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797566376959,
+      "tag": "0028_file_pasajero",
+      "breakpoints": true
     }
   ]
 }
