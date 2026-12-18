@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useEvents } from "@/components/use-events";
+import { useCachedJson } from "@/lib/client-cache";
 import { cn } from "@/lib/utils";
 import { BookingsCalendar } from "./bookings-calendar";
 import { BrandFilter, useBrandFilter, useBrands } from "@/components/brand-picker";
@@ -65,9 +66,15 @@ export function BookingsClient() {
   const pathname = usePathname();
   const params = useSearchParams();
 
-  const [allBookings, setAllBookings] = useState<Booking[] | null>(null);
-  const [slots, setSlots] = useState<Slot[]>([]);
-  const [settings, setSettings] = useState<AgendaSettings | null>(null);
+  // Caché del navegador: volver a Citas pinta la agenda al instante y la
+  // revalida por detrás.
+  const list = useCachedJson<{ bookings: Booking[] }>("/api/bookings");
+  const avail = useCachedJson<{ slots: Slot[] }>("/api/calendar/availability");
+  const settingsQuery = useCachedJson<{ settings: AgendaSettings }>("/api/calendar/settings");
+  // Si la lista falla sin nada guardado, se muestra vacía en vez de colgarse en "Cargando…".
+  const allBookings = list.data?.bookings ?? (list.error ? [] : null);
+  const slots = avail.data?.slots.slice(0, 12) ?? [];
+  const settings = settingsQuery.data?.settings ?? null;
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [rescheduling, setRescheduling] = useState<string | null>(null);
@@ -113,33 +120,8 @@ export function BookingsClient() {
   useEvents({ onBookingUpdated: () => void refresh() });
 
   async function refresh() {
-    const [list, avail] = await Promise.all([
-      fetch("/api/bookings").catch(() => null),
-      fetch("/api/calendar/availability").catch(() => null),
-    ]);
-    if (list?.ok) {
-      const data = (await list.json()) as { bookings: Booking[] };
-      setAllBookings(data.bookings);
-    } else {
-      // Si la lista falla, se muestra vacía en vez de colgarse en "Cargando…".
-      setAllBookings((prev) => prev ?? []);
-    }
-    if (avail?.ok) {
-      const data = (await avail.json()) as { slots: Slot[] };
-      setSlots(data.slots.slice(0, 12));
-    }
+    await Promise.all([list.refresh(), avail.refresh()]);
   }
-
-  useEffect(() => {
-    void refresh();
-    void (async () => {
-      const res = await fetch("/api/calendar/settings").catch(() => null);
-      if (!res?.ok) return;
-      const data = (await res.json()) as { settings: AgendaSettings };
-      setSettings(data.settings);
-    })();
-    // Solo al montar: después refrescan SSE y las acciones.
-  }, []);
 
   const act: Act = async (id, body) => {
     setBusy(id);

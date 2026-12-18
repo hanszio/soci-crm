@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
 import Link from "next/link";
 import { MessageSquareText, Pencil } from "lucide-react";
 import { ContactAvatar } from "@/components/avatar";
@@ -13,6 +13,8 @@ import {
 } from "@/components/nationality-filter";
 import { countryFlag, countryName } from "@/lib/countries";
 import { ServiceForm } from "@/components/operations/service-form";
+import { useEvents } from "@/components/use-events";
+import { useCachedJson } from "@/lib/client-cache";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { BrandRefDto } from "@/lib/types";
@@ -51,21 +53,12 @@ function countdown(daysLeft: number): string {
   return `En ${daysLeft} días`;
 }
 
-export function OperationsClient() {
-  const [queue, setQueue] = useState<Queue | null>(null);
-  const [failed, setFailed] = useState(false);
-
-  const refetch = useCallback(async () => {
-    const res = await fetch("/api/operations").catch(() => null);
-    const data = res?.ok ? ((await res.json().catch(() => null)) as Queue | null) : null;
-    setFailed(!data);
-    // Un fallo pasajero no vacía la lista que ya estaba en pantalla.
-    if (data) setQueue(data);
-  }, []);
-
-  useEffect(() => {
-    void refetch();
-  }, [refetch]);
+export function OperationsClient({ initialData }: { initialData?: Queue } = {}) {
+  // Caché del navegador: un fallo pasajero no vacía la lista que ya estaba en
+  // pantalla, y volver a Operaciones la pinta al instante.
+  const { data, error, refresh: refetch } = useCachedJson<Queue>("/api/operations", { initialData });
+  const queue = data ?? null;
+  const failed = !!error;
   // 024 — Filtros de marca y nacionalidad (como en Bandeja y Pipeline).
   const { brands, multi } = useBrands();
   const brandFilter = useBrandFilter(brands);
@@ -79,23 +72,12 @@ export function OperationsClient() {
 
   // Avisos del barrido y cambios de etapa. Como en la bandeja, tras reconectar
   // se vuelve a pedir todo: el servidor no repite eventos.
-  useEffect(() => {
-    const source = new EventSource("/api/events");
-    const onChange = () => void refetch();
-    let hadError = false;
-    source.addEventListener("operations.reminder", onChange);
-    source.addEventListener("conversation.updated", onChange);
-    source.onerror = () => {
-      hadError = true;
-    };
-    source.onopen = () => {
-      if (hadError) {
-        hadError = false;
-        onChange();
-      }
-    };
-    return () => source.close();
-  }, [refetch]);
+  const onChange = () => void refetch();
+  useEvents({
+    onConversationUpdated: onChange,
+    onEvent: { "operations.reminder": onChange },
+    onReconnect: onChange,
+  });
 
   return (
     <div className="flex h-full flex-col">

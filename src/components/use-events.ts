@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { createEventHub, useEventHub } from "@/components/events-provider";
 
 export type EventHandlers = {
   onMessageNew?: (data: { conversationId: string; message: unknown }) => void;
@@ -24,56 +25,46 @@ export type EventHandlers = {
   onBookingUpdated?: (data: { bookingId: string }) => void;
   /** Se llama tras RECONECTAR (no en la conexión inicial): catch-up con refetch. */
   onReconnect?: () => void;
+  /** Tipos sin handler propio (p. ej. "operations.reminder"). */
+  onEvent?: Record<string, (data: unknown) => void>;
 };
 
 /**
- * Suscripción SSE de la bandeja (contrato sse.md). EventSource reconecta
- * solo; el servidor no garantiza replay, así que al reconectar el consumidor
- * debe refetch con `since=` (onReconnect).
+ * Suscripción SSE (contrato sse.md). Dentro del shell usa la conexión única de
+ * `EventsProvider`; fuera de él abre la suya. EventSource reconecta solo; el
+ * servidor no garantiza replay, así que al reconectar el consumidor debe
+ * refetch con `since=` (onReconnect).
  */
 export function useEvents(handlers: EventHandlers): void {
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
+  const shared = useEventHub();
+  // Los tipos extra se fijan por sus nombres, no por la identidad del objeto.
+  const extraTypes = Object.keys(handlers.onEvent ?? {}).sort().join("\n");
 
   useEffect(() => {
-    const source = new EventSource("/api/events");
-    let hadError = false;
+    const hub = shared ?? createEventHub();
+    const h = () => handlersRef.current;
+    const offs = [
+      hub.subscribe("message.new", (d) => h().onMessageNew?.(d as never)),
+      hub.subscribe("message.status", (d) => h().onMessageStatus?.(d as never)),
+      hub.subscribe("conversation.updated", (d) =>
+        h().onConversationUpdated?.(d as never)
+      ),
+      hub.subscribe("agent.activity", (d) => h().onAgentActivity?.(d as never)),
+      hub.subscribe("lab.run", (d) => h().onLabRun?.(d as never)),
+      hub.subscribe("booking.updated", (d) => h().onBookingUpdated?.(d as never)),
+      hub.subscribeReconnect(() => h().onReconnect?.()),
+      ...(extraTypes ? extraTypes.split("\n") : []).map((type) =>
+        hub.subscribe(type, (d) => h().onEvent?.[type]?.(d))
+      ),
+    ];
+    // Sin proveedor (tests, fuera del shell): conexión propia, como antes.
+    const detach = shared ? null : hub.attach(new EventSource("/api/events"));
 
-    const listen = <T,>(type: string, handler: (data: T) => void) => {
-      source.addEventListener(type, (ev) => {
-        try {
-          handler(JSON.parse((ev as MessageEvent).data) as T);
-        } catch {
-          // evento malformado: ignorar
-        }
-      });
+    return () => {
+      for (const off of offs) off();
+      detach?.();
     };
-
-    listen("message.new", (d) => handlersRef.current.onMessageNew?.(d as never));
-    listen("message.status", (d) =>
-      handlersRef.current.onMessageStatus?.(d as never)
-    );
-    listen("conversation.updated", (d) =>
-      handlersRef.current.onConversationUpdated?.(d as never)
-    );
-    listen("agent.activity", (d) =>
-      handlersRef.current.onAgentActivity?.(d as never)
-    );
-    listen("lab.run", (d) => handlersRef.current.onLabRun?.(d as never));
-    listen("booking.updated", (d) =>
-      handlersRef.current.onBookingUpdated?.(d as never)
-    );
-
-    source.onerror = () => {
-      hadError = true;
-    };
-    source.onopen = () => {
-      if (hadError) {
-        hadError = false;
-        handlersRef.current.onReconnect?.();
-      }
-    };
-
-    return () => source.close();
-  }, []);
+  }, [shared, extraTypes]);
 }

@@ -6,7 +6,8 @@ import {
   countNationalities,
   useNationalityFilter,
 } from "@/components/nationality-filter";
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { useCachedJson } from "@/lib/client-cache";
 import Link from "next/link";
 import {
   DndContext,
@@ -61,10 +62,23 @@ export type BoardLead = {
   house?: HouseDto;
 };
 
-export function PipelineClient() {
-  const [stages, setStages] = useState<StageDto[]>([]);
-  const [currency, setCurrency] = useState("MXN");
-  const [leads, setLeads] = useState<BoardLead[]>([]);
+type Board = { stages: StageDto[]; leads: BoardLead[]; currency?: string };
+
+const NO_STAGES: StageDto[] = [];
+const NO_LEADS: BoardLead[] = [];
+
+export function PipelineClient({ initialData }: { initialData?: Board } = {}) {
+  // Caché del navegador: volver al Pipeline pinta el último tablero al
+  // instante y lo revalida por detrás.
+  const { data: board, refresh: refetch, mutate } = useCachedJson<Board>("/api/pipeline/board", {
+    initialData,
+  });
+  const stages = board?.stages ?? NO_STAGES;
+  const leads = board?.leads ?? NO_LEADS;
+  const currency = board?.currency ?? "MXN";
+  /** Cambio optimista de las tarjetas, sobre la entrada de la caché. */
+  const setLeads = (fn: (prev: BoardLead[]) => BoardLead[]) =>
+    mutate((prev) => (prev ? { ...prev, leads: fn(prev.leads) } : prev));
   const [activeLead, setActiveLead] = useState<BoardLead | null>(null);
   const [managing, setManaging] = useState(false);
   /** Arrastre hacia una etapa perdida, esperando el motivo. */
@@ -92,23 +106,6 @@ export function PipelineClient() {
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   );
-
-  const refetch = useCallback(async () => {
-    const res = await fetch("/api/pipeline/board").catch(() => null);
-    if (!res?.ok) return;
-    const data = (await res.json()) as {
-      stages: StageDto[];
-      leads: BoardLead[];
-      currency?: string;
-    };
-    if (data.currency) setCurrency(data.currency);
-    setStages(data.stages);
-    setLeads(data.leads);
-  }, []);
-
-  useEffect(() => {
-    void refetch();
-  }, [refetch]);
 
   function onDragStart(event: DragStartEvent) {
     const lead = leads.find((l) => l.id === event.active.id);

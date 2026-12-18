@@ -14,6 +14,13 @@ const nextConfig: NextConfig = {
   // El paquete `postgres` usa APIs de Node que no deben empaquetarse en el bundle.
   // pdf-parse (T5.1) trae pdf.js con requires dinámicos: mejor sin empaquetar.
   serverExternalPackages: ["postgres", "pdf-parse"],
+  // Volver a una sección ya vista reutiliza su armazón durante 30 s en vez de
+  // pedirlo otra vez al servidor. Es seguro: las páginas de (app) solo montan
+  // componentes de cliente y los datos llegan por API (con su propia caché en
+  // `src/lib/client-cache.ts`). `router.refresh()` al cerrar sesión la vacía.
+  experimental: {
+    staleTimes: { dynamic: 30 },
+  },
   // Se congelan al construir: el binario lleva dentro de qué código salió, así
   // que no puede mentir en tiempo de ejecución. `SOURCE_COMMIT` lo inyecta
   // Coolify solo; con docker compose se pasa por `--build-arg` y si falta, la

@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { BrandChip } from "@/components/brand-chip";
 import type { BrandRefDto } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { useCachedJson } from "@/lib/client-cache";
 
 /**
  * 023 — Marcas en pantalla: carga, selector (una) y filtro (varias). Regla
@@ -24,19 +25,13 @@ const FILTER_KEY = "soci.brandFilter";
 
 /** `brands` es null mientras carga; si la carga falla queda vacía. */
 export function useBrands() {
-  const [brands, setBrands] = useState<BrandDto[] | null>(null);
-  const reload = useCallback(async () => {
-    const res = await fetch("/api/brands").catch(() => null);
-    const data = res?.ok
-      ? ((await res.json().catch(() => null)) as { brands: BrandDto[] } | null)
-      : null;
-    setBrands(data?.brands ?? []);
-  }, []);
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+  // Caché del navegador: todas las pantallas comparten un solo pedido.
+  const { data, error, refresh: reload } = useCachedJson<{ brands: BrandDto[] }>("/api/brands");
+  const brands = data?.brands ?? (error ? NO_BRANDS : null);
   return { brands, multi: (brands?.length ?? 0) > 1, reload };
 }
+
+const NO_BRANDS: BrandDto[] = [];
 
 export function rememberBrand(brandId: string) {
   localStorage.setItem(SELECTED_KEY, brandId);

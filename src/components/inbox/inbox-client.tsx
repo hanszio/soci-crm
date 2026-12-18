@@ -12,6 +12,7 @@ import { ChannelBadge } from "@/components/channel-badge";
 import { BrandChip } from "@/components/brand-chip";
 import { useBrands } from "@/components/brand-picker";
 import { useEvents } from "@/components/use-events";
+import { peekClientCache, useCachedJson } from "@/lib/client-cache";
 import { ConversationList } from "./conversation-list";
 import { MessageThread } from "./message-thread";
 import { Composer } from "./composer";
@@ -41,9 +42,14 @@ const isWideEnoughForPanel = () =>
 export function InboxClient({ channels }: { channels: readonly Channel[] }) {
   const multiChannel = channels.length > 1;
   const { brands, multi: multiBrand } = useBrands();
-  const [conversations, setConversations] = useState<ConversationDto[] | null>(
-    null
-  );
+  // Caché del navegador: volver a la Bandeja pinta la lista al instante y la
+  // revalida por detrás. Mensajes y detalle se piden siempre frescos.
+  const {
+    data: conversationsData,
+    refresh: refreshConversations,
+    mutate: mutateConversations,
+  } = useCachedJson<{ conversations: ConversationDto[] }>("/api/conversations");
+  const conversations = conversationsData?.conversations ?? null;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageDto[]>([]);
   const [pending, setPending] = useState<PendingOut[]>([]);
@@ -77,12 +83,9 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
   const sendQueue = useRef<Promise<unknown>>(Promise.resolve());
 
   const refetchConversations = useCallback(async () => {
-    const res = await fetch("/api/conversations").catch(() => null);
-    if (!res?.ok) return;
-    const data = (await res.json()) as { conversations: ConversationDto[] };
-    setConversations(data.conversations);
-    lastFetchRef.current = new Date().toISOString();
-  }, []);
+    const data = await refreshConversations();
+    if (data) lastFetchRef.current = new Date().toISOString();
+  }, [refreshConversations]);
 
   const refetchMessages = useCallback(async (conversationId: string) => {
     const res = await fetch(
@@ -92,10 +95,6 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
     const data = (await res.json()) as { messages: MessageDto[] };
     if (selectedIdRef.current === conversationId) setMessages(data.messages);
   }, []);
-
-  useEffect(() => {
-    void refetchConversations();
-  }, [refetchConversations]);
 
   const select = useCallback(
     (id: string) => {
@@ -155,15 +154,22 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
       );
     },
     onAgentActivity: ({ conversationId, activity }) => {
-      setConversations((prev) =>
+      // Si la lista se estaba revalidando (p. ej. por un mensaje nuevo), el
+      // cambio local descarta esa respuesta: se vuelve a pedir para no perderla.
+      const inFlight = Boolean(peekClientCache("/api/conversations")?.promise);
+      mutateConversations((prev) =>
         prev
-          ? prev.map((c) =>
-              c.id === conversationId
-                ? { ...c, agentActivity: activity as ConversationDto["agentActivity"] }
-                : c
-            )
+          ? {
+              ...prev,
+              conversations: prev.conversations.map((c) =>
+                c.id === conversationId
+                  ? { ...c, agentActivity: activity as ConversationDto["agentActivity"] }
+                  : c
+              ),
+            }
           : prev
       );
+      if (inFlight) void refetchConversations();
     },
     onConversationUpdated: () => {
       void refetchConversations();

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -19,6 +19,7 @@ import type { Branding } from "@/lib/branding";
 import type { ThemePreference } from "@/lib/theme";
 import { cn, initials } from "@/lib/utils";
 import { signOut } from "@/lib/auth/client";
+import { clearClientCache, useCachedJson } from "@/lib/client-cache";
 import { useEvents } from "@/components/use-events";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { BrandLogo } from "@/components/brand-mark";
@@ -102,24 +103,33 @@ export function AppNav({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [unread, setUnread] = useState(0);
+  // Misma entrada de caché que la lista de la Bandeja: al abrirla después de
+  // un mensaje nuevo, la lista ya viene fresca.
+  const { data: convs, refresh: refetchUnread } = useCachedJson<{
+    conversations: { unreadCount: number }[];
+  }>("/api/conversations");
+  const unread = (convs?.conversations ?? []).reduce((a, c) => a + c.unreadCount, 0);
 
-  async function refetchUnread() {
-    const res = await fetch("/api/conversations").catch(() => null);
-    if (!res?.ok) return;
-    const data = (await res.json()) as {
-      conversations: { unreadCount: number }[];
-    };
-    setUnread(data.conversations.reduce((a, c) => a + c.unreadCount, 0));
-  }
-
-  useEffect(() => {
-    void refetchUnread();
-  }, []);
+  // Una ráfaga de eventos (varios mensajes seguidos) dispara UN solo recálculo:
+  // pide `/api/conversations` completo, no conviene repetirlo por cada evento.
+  const unreadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleUnread = () => {
+    if (unreadTimer.current) clearTimeout(unreadTimer.current);
+    unreadTimer.current = setTimeout(() => {
+      unreadTimer.current = null;
+      void refetchUnread();
+    }, 800);
+  };
+  useEffect(
+    () => () => {
+      if (unreadTimer.current) clearTimeout(unreadTimer.current);
+    },
+    []
+  );
 
   useEvents({
-    onMessageNew: () => void refetchUnread(),
-    onConversationUpdated: () => void refetchUnread(),
+    onMessageNew: scheduleUnread,
+    onConversationUpdated: scheduleUnread,
   });
 
   const sha = commit || BUILD_COMMIT;
@@ -211,6 +221,9 @@ export function AppNav({
           className="rounded p-1 text-text-3 hover:text-foreground"
           onClick={async () => {
             await signOut();
+            // Otra persona puede iniciar sesión en esta misma pestaña: nada de
+            // la cuenta anterior debe quedar en la caché del navegador.
+            clearClientCache();
             router.push("/login");
             router.refresh();
           }}

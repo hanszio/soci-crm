@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -26,14 +26,17 @@ import { BrandFilter, useBrandFilter, useBrands } from "@/components/brand-picke
 import { NationalityFilter, useNationalityFilter } from "@/components/nationality-filter";
 import { countryFlag, countryName } from "@/lib/countries";
 import { StartConversation } from "./start-conversation";
+import { useCachedJson } from "@/lib/client-cache";
+
+type ContactsPage = { contacts: ContactDto[]; nationalities?: Record<string, number> };
 
 export function ContactsClient() {
   const router = useRouter();
-  const [contacts, setContacts] = useState<ContactDto[]>([]);
-  const [natCounts, setNatCounts] = useState<Map<string, number>>(new Map());
   const [query, setQuery] = useState("");
+  // La búsqueda espera 250 ms a que se deje de teclear; los demás filtros
+  // piden al instante.
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [stage, setStage] = useState("all");
-  const [stages, setStages] = useState<string[]>([]);
   const [showArchived, setShowArchived] = useState(false);
   const [editing, setEditing] = useState<ContactDto | null>(null);
   const [creando, setCreando] = useState(false);
@@ -53,43 +56,49 @@ export function ContactsClient() {
     if (typed) setQuery(typed);
   }, []);
 
-  useEffect(() => {
-    void (async () => {
-      const res = await fetch("/api/pipeline/stages").catch(() => null);
-      if (!res?.ok) return;
-      const data = (await res.json()) as { stages: { name: string }[] };
-      setStages(data.stages.map((s) => s.name));
-    })();
-  }, []);
-
-  const refetch = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (query.trim()) params.set("q", query.trim());
-    if (stage !== "all") params.set("stage", stage);
-    if (showArchived) params.set("archived", "true");
-    if (brandKey) params.set("brands", brandKey);
-    if (natKey) params.set("nationality", natKey);
-    const res = await fetch(`/api/contacts?${params}`).catch(() => null);
-    if (!res?.ok) return;
-    const data = (await res.json()) as {
-      contacts: ContactDto[];
-      nationalities?: Record<string, number>;
-    };
-    setNatCounts(new Map(Object.entries(data.nationalities ?? {})));
-    // A quién llamar primero: alta arriba, sin prioridad al final. El orden lo
-    // decide esta lista, no el servidor, porque es una preferencia de trabajo y
-    // no un dato del contacto.
-    setContacts(
-      [...data.contacts].sort(
-        (a, b) => priorityRank(a.priority ?? null) - priorityRank(b.priority ?? null)
-      )
-    );
-  }, [query, stage, showArchived, brandKey, natKey]);
+  const { data: stagesData } = useCachedJson<{ stages: { name: string }[] }>(
+    "/api/pipeline/stages"
+  );
+  const stages = useMemo(
+    () => stagesData?.stages.map((s) => s.name) ?? [],
+    [stagesData]
+  );
 
   useEffect(() => {
-    const t = setTimeout(() => void refetch(), 250);
+    const t = setTimeout(() => setDebouncedQuery(query), 250);
     return () => clearTimeout(t);
-  }, [refetch]);
+  }, [query]);
+
+  // Cada combinación de filtros es su propia entrada en la caché del navegador.
+  const params = new URLSearchParams();
+  if (debouncedQuery.trim()) params.set("q", debouncedQuery.trim());
+  if (stage !== "all") params.set("stage", stage);
+  if (showArchived) params.set("archived", "true");
+  if (brandKey) params.set("brands", brandKey);
+  if (natKey) params.set("nationality", natKey);
+  const { data: fresh, refresh: refetch } = useCachedJson<ContactsPage>(
+    `/api/contacts?${params}`
+  );
+  // Mientras llega una combinación nueva de filtros se sigue viendo la lista
+  // anterior, como antes de la caché, en vez de un "Sin resultados" fugaz.
+  const [shown, setShown] = useState<ContactsPage | undefined>(fresh);
+  if (fresh && fresh !== shown) setShown(fresh);
+  const page = fresh ?? shown;
+
+  const natCounts = useMemo(
+    () => new Map(Object.entries(page?.nationalities ?? {})),
+    [page]
+  );
+  // A quién llamar primero: alta arriba, sin prioridad al final. El orden lo
+  // decide esta lista, no el servidor, porque es una preferencia de trabajo y
+  // no un dato del contacto.
+  const contacts = useMemo(
+    () =>
+      [...(page?.contacts ?? [])].sort(
+        (a, b) => priorityRank(a.priority ?? null) - priorityRank(b.priority ?? null)
+      ),
+    [page]
+  );
 
   async function patch(id: string, body: Record<string, unknown>) {
     await fetch(`/api/contacts/${id}`, {

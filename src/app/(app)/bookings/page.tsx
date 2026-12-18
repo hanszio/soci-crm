@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
+import { CalendarSkeleton } from "@/components/skeletons";
 import { BookingsClient } from "@/components/bookings/bookings-client";
 import { agendaEnabled } from "@/server/agenda/flag";
 
@@ -15,7 +16,7 @@ export default function BookingsPage() {
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
         {/* La vista y la fecha viven en la URL (useSearchParams). */}
-        <Suspense fallback={null}>
+        <Suspense fallback={<CalendarSkeleton />}>
           <BookingsClient />
         </Suspense>
       </div>

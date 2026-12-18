@@ -7,6 +7,7 @@ import type { Branding } from "@/lib/branding";
 import type { ThemePreference } from "@/lib/theme";
 import { AppNav } from "@/components/app-nav";
 import { BrandLogo } from "@/components/brand-mark";
+import { EventsProvider } from "@/components/events-provider";
 
 /**
  * Cascarón de la app en dos modos:
@@ -63,44 +64,46 @@ export function AppShell({
   }, [navOpen]);
 
   return (
-    <div className="flex h-dvh overflow-hidden bg-background">
-      {navOpen && (
-        <button
-          aria-label="Cerrar el menú"
-          tabIndex={-1}
-          onClick={() => setNavOpen(false)}
-          className="fixed inset-0 z-40 bg-overlay lg:hidden"
-        />
-      )}
-
-      <AppNav
-        branding={branding}
-        commit={commit}
-        userName={userName}
-        role={role}
-        theme={theme}
-        agenda={agenda}
-        pipeline={pipeline}
-        operations={operations}
-        open={navOpen}
-        onClose={() => setNavOpen(false)}
-      />
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-1.5 border-b bg-subtle px-2 lg:hidden">
+    <EventsProvider>
+      <div className="flex h-dvh overflow-hidden bg-background">
+        {navOpen && (
           <button
-            onClick={() => setNavOpen(true)}
-            aria-label="Abrir el menú"
-            aria-expanded={navOpen}
-            className="rounded-md p-2 text-text-2 hover:bg-accent hover:text-foreground"
-          >
-            <Menu className="h-5 w-5" strokeWidth={1.8} />
-          </button>
-          <BrandLogo branding={branding} className="min-w-0" />
-        </header>
+            aria-label="Cerrar el menú"
+            tabIndex={-1}
+            onClick={() => setNavOpen(false)}
+            className="fixed inset-0 z-40 bg-overlay lg:hidden"
+          />
+        )}
 
-        <main className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</main>
+        <AppNav
+          branding={branding}
+          commit={commit}
+          userName={userName}
+          role={role}
+          theme={theme}
+          agenda={agenda}
+          pipeline={pipeline}
+          operations={operations}
+          open={navOpen}
+          onClose={() => setNavOpen(false)}
+        />
+
+        <div className="flex min-w-0 flex-1 flex-col">
+          <header className="flex h-12 shrink-0 items-center gap-1.5 border-b bg-subtle px-2 lg:hidden">
+            <button
+              onClick={() => setNavOpen(true)}
+              aria-label="Abrir el menú"
+              aria-expanded={navOpen}
+              className="rounded-md p-2 text-text-2 hover:bg-accent hover:text-foreground"
+            >
+              <Menu className="h-5 w-5" strokeWidth={1.8} />
+            </button>
+            <BrandLogo branding={branding} className="min-w-0" />
+          </header>
+
+          <main className="min-h-0 min-w-0 flex-1 overflow-hidden">{children}</main>
+        </div>
       </div>
-    </div>
+    </EventsProvider>
   );
 }
