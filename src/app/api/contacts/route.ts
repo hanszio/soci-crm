@@ -1,4 +1,4 @@
-import { desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { arrayOverlaps, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { normalizeCountryCode } from "@/lib/countries";
 
 /** 024 — Mismo valor que usa el filtro del cliente para "sin nacionalidad". */
@@ -15,6 +15,7 @@ import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
 import { normalizeMx } from "@/lib/meta/client";
 import { digitsOnly, normalizeText } from "@/lib/search";
+import { parseTagsParam } from "@/lib/tags";
 
 import { serializeContact } from "@/server/contacts";
 import { createLeadForContact } from "@/server/inbox/lead-activity";
@@ -42,6 +43,8 @@ export const GET = withAuth(async (session, req: Request) => {
     .filter(Boolean);
   const wantNone = nationalityParam.includes(NO_NATIONALITY);
   const wantCodes = nationalityParam.map(normalizeCountryCode).filter((x): x is string => !!x);
+  // 027 — Etiquetas (`?tags=formulario,seguimiento`): basta con una.
+  const tagsParam = parseTagsParam(url.searchParams.get("tags"));
   const brandParam = (url.searchParams.get("brands") ?? "")
     .split(",")
     .map((x) => x.trim())
@@ -123,6 +126,7 @@ export const GET = withAuth(async (session, req: Request) => {
     brandIds ? contactInBrands(brandIds) : undefined,
     includeArchived ? undefined : isNull(schema.contact.archivedAt),
   ];
+  const tagsCond = tagsParam.length ? arrayOverlaps(schema.contact.tags, tagsParam) : undefined;
   const nationalityCond =
     wantCodes.length || wantNone
       ? or(
@@ -131,11 +135,16 @@ export const GET = withAuth(async (session, req: Request) => {
         )
       : undefined;
 
-  const [rows, natRows] = await Promise.all([
+  const tagUnnest = db
+    .select({ tag: sql<string>`unnest(${schema.contact.tags})`.as("tag") })
+    .from(schema.contact)
+    .where(scoped(schema.contact.organizationId, session.organizationId, ...base, nationalityCond))
+    .as("tag_rows");
+  const [rows, natRows, tagRows] = await Promise.all([
     db
       .select()
       .from(schema.contact)
-      .where(scoped(schema.contact.organizationId, session.organizationId, ...base, nationalityCond))
+      .where(scoped(schema.contact.organizationId, session.organizationId, ...base, tagsCond, nationalityCond))
       .orderBy(desc(schema.contact.updatedAt))
       .limit(200),
     // Conteo por nacionalidad con los MISMOS filtros salvo la nacionalidad:
@@ -143,11 +152,19 @@ export const GET = withAuth(async (session, req: Request) => {
     db
       .select({ nationality: schema.contact.nationality, n: sql<number>`count(*)::int` })
       .from(schema.contact)
-      .where(scoped(schema.contact.organizationId, session.organizationId, ...base))
+      .where(scoped(schema.contact.organizationId, session.organizationId, ...base, tagsCond))
       .groupBy(schema.contact.nationality),
+    // 027 — Conteo por etiqueta con los mismos filtros salvo las etiquetas
+    // (y la nacionalidad, como el de países): el selector enseña qué hay.
+    db
+      .select({ tag: tagUnnest.tag, n: sql<number>`count(*)::int` })
+      .from(tagUnnest)
+      .groupBy(tagUnnest.tag),
   ]);
   const nationalities: Record<string, number> = {};
   for (const r of natRows) nationalities[r.nationality ?? NO_NATIONALITY] = r.n;
+  const tags: Record<string, number> = {};
+  for (const r of tagRows) tags[r.tag] = r.n;
 
   const contacts = rows
     .filter((c) => includeArchived || !c.archivedAt)
@@ -158,7 +175,7 @@ export const GET = withAuth(async (session, req: Request) => {
         priorityByContact.get(c.id) ?? null
       )
     );
-  return Response.json({ contacts, nationalities });
+  return Response.json({ contacts, nationalities, tags });
 });
 
 const createSchema = z.object({

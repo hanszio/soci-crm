@@ -25,6 +25,9 @@ export function serializeContact(
     // no la han llenado" de "este contacto no la trae".
     ficha: (c.ficha as FichaDto | null) ?? {},
     traveller: serializeTraveller(c),
+    // 027 — Etiquetas (filtro en Contactos, Pipeline y Bandeja) y baja de correo.
+    tags: c.tags ?? [],
+    emailOptedOutAt: c.emailOptedOutAt?.toISOString() ?? null,
   };
 }
 

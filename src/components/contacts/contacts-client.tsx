@@ -9,6 +9,7 @@ import {
   MessageSquareText,
   Search,
   Send,
+  Upload,
   UserPlus,
 } from "lucide-react";
 import type { ContactDto } from "@/lib/types";
@@ -24,11 +25,17 @@ import { PriorityBadge } from "@/components/pipeline/priority-picker";
 import { NewContactDialog } from "./new-contact-dialog";
 import { BrandFilter, useBrandFilter, useBrands } from "@/components/brand-picker";
 import { NationalityFilter, useNationalityFilter } from "@/components/nationality-filter";
+import { TagChips, TagFilter, useTagFilter } from "@/components/tag-filter";
 import { countryFlag, countryName } from "@/lib/countries";
 import { StartConversation } from "./start-conversation";
 import { useCachedJson } from "@/lib/client-cache";
 
-type ContactsPage = { contacts: ContactDto[]; nationalities?: Record<string, number> };
+type ContactsPage = {
+  contacts: ContactDto[];
+  nationalities?: Record<string, number>;
+  /** 027: cuántos contactos hay con cada etiqueta (sin aplicar el filtro de etiquetas). */
+  tags?: Record<string, number>;
+};
 
 export function ContactsClient() {
   const router = useRouter();
@@ -48,6 +55,8 @@ export function ContactsClient() {
   const natFilter = useNationalityFilter();
   const brandKey = brandFilter.selected.join(",");
   const natKey = natFilter.selected.join(",");
+  const tagFilter = useTagFilter();
+  const tagKey = tagFilter.selected.join(",");
 
   // Mismo rescate que en la Bandeja: lo tecleado antes de que hidrate el JS
   // se perdía en silencio. Ver conversation-list.tsx.
@@ -76,6 +85,7 @@ export function ContactsClient() {
   if (showArchived) params.set("archived", "true");
   if (brandKey) params.set("brands", brandKey);
   if (natKey) params.set("nationality", natKey);
+  if (tagKey) params.set("tags", tagKey);
   const { data: fresh, refresh: refetch } = useCachedJson<ContactsPage>(
     `/api/contacts?${params}`
   );
@@ -89,6 +99,7 @@ export function ContactsClient() {
     () => new Map(Object.entries(page?.nationalities ?? {})),
     [page]
   );
+  const tagCounts = useMemo(() => new Map(Object.entries(page?.tags ?? {})), [page]);
   // A quién llamar primero: alta arriba, sin prioridad al final. El orden lo
   // decide esta lista, no el servidor, porque es una preferencia de trabajo y
   // no un dato del contacto.
@@ -118,6 +129,12 @@ export function ContactsClient() {
             <UserPlus className="mr-1.5 h-4 w-4" strokeWidth={1.8} />
             Nuevo contacto
           </Button>
+          <Link href="/contacts/import">
+            <Button size="sm" variant="outline">
+              <Upload className="mr-1.5 h-4 w-4" strokeWidth={1.8} />
+              Importar leads
+            </Button>
+          </Link>
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -167,12 +184,18 @@ export function ContactsClient() {
           onToggle={natFilter.toggle}
           onClear={natFilter.clear}
         />
+        <TagFilter
+          counts={tagCounts}
+          selected={tagFilter.selected}
+          onToggle={tagFilter.toggle}
+          onClear={tagFilter.clear}
+        />
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-6">
         {contacts.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-            {query.trim() || stage !== "all" || natKey || brandKey ? (
+            {query.trim() || stage !== "all" || natKey || brandKey || tagKey ? (
               <>
                 <p className="text-sm font-medium">Sin resultados</p>
                 <p className="max-w-sm text-xs text-muted-foreground">
@@ -180,7 +203,7 @@ export function ContactsClient() {
                   {query.trim() ? ` «${query.trim()}»` : ""}
                   {query.trim() && stage !== "all" ? " en" : ""}
                   {stage !== "all" ? ` la etapa «${stage}»` : ""}
-                  {natKey || brandKey ? " con los filtros elegidos" : ""}.
+                  {natKey || brandKey || tagKey ? " con los filtros elegidos" : ""}.
                 </p>
               </>
             ) : (
@@ -220,6 +243,7 @@ export function ContactsClient() {
                     {c.archivedAt && (
                       <Badge variant="secondary">Archivado</Badge>
                     )}
+                    <TagChips tags={c.tags} />
                     {/* Solo la fuente que alguien capturó: presentar una
                         deducción como dato la volvería un número inventado en
                         cuanto se cuente por fuente. */}

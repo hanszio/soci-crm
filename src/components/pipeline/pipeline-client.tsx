@@ -6,6 +6,7 @@ import {
   countNationalities,
   useNationalityFilter,
 } from "@/components/nationality-filter";
+import { TagChips, TagFilter, countTags, useTagFilter } from "@/components/tag-filter";
 import { useState } from "react";
 import { useCachedJson } from "@/lib/client-cache";
 import Link from "next/link";
@@ -51,7 +52,7 @@ export type BoardLead = {
   stageId: string;
   position: number;
   lastActivityAt: string | null;
-  contact: { id: string; name: string; phone: string | null; nationality?: string | null };
+  contact: { id: string; name: string; phone: string | null; nationality?: string | null; tags?: string[] };
   conversationId: string | null;
   amountCents: number | null;
   currency: string | null;
@@ -101,7 +102,11 @@ export function PipelineClient({ initialData }: { initialData?: Board } = {}) {
   const natFilter = useNationalityFilter();
   const byBrand = leads.filter((l) => brandFilter.visible(l.brand?.id));
   const natCounts = countNationalities(byBrand.map((l) => l.contact.nationality));
-  const visibles = byBrand.filter((l) => natFilter.visible(l.contact.nationality));
+  const tagFilter = useTagFilter();
+  const tagCounts = countTags(byBrand.map((l) => l.contact.tags));
+  const visibles = byBrand.filter(
+    (l) => natFilter.visible(l.contact.nationality) && tagFilter.visible(l.contact.tags)
+  );
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
@@ -219,6 +224,12 @@ export function PipelineClient({ initialData }: { initialData?: Board } = {}) {
             selected={natFilter.selected}
             onToggle={natFilter.toggle}
             onClear={natFilter.clear}
+          />
+          <TagFilter
+            counts={tagCounts}
+            selected={tagFilter.selected}
+            onToggle={tagFilter.toggle}
+            onClear={tagFilter.clear}
           />
         </div>
         {multi && brands && (
@@ -548,6 +559,7 @@ function LeadCard({
             {lead.priority && <PriorityBadge value={lead.priority} />}
           </div>
           <HouseBadge house={lead.house} />
+          <TagChips tags={lead.contact.tags} className="mt-0.5" />
           {showBrand && (
             <BrandChip brand={lead.brand} showName className="max-w-full text-[11px] text-text-2" />
           )}

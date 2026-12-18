@@ -134,6 +134,19 @@ export function countriesFromPhone(phone: string | null | undefined): string[] {
   return [];
 }
 
+/**
+ * 027 — Prefijo telefónico de un país (`BR` → `55`). Null si no está en la
+ * tabla. Con prefijo compartido (+1) da el mismo para todos sus países.
+ */
+export function callingCodeForCountry(code: string | null | undefined): string | null {
+  const iso = normalizeCountryCode(code);
+  if (!iso) return null;
+  for (const [prefix, countries] of Object.entries(CALLING_CODES)) {
+    if (countries.includes(iso)) return prefix;
+  }
+  return null;
+}
+
 /** El prefijo con el que se dedujo la sugerencia (para decir "por el +55"). */
 export function callingCodeOf(phone: string | null | undefined): string | null {
   if (!phone) return null;

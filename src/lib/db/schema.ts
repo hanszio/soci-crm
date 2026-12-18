@@ -257,6 +257,17 @@ export const contact = pgTable(
     traveller: jsonb("traveller").$type<TravellerExtra>(),
     /** Qué campos escribió una persona: la IA no los pisa. */
     travellerManual: jsonb("traveller_manual").$type<string[]>(),
+    /**
+     * 027 — Etiquetas libres (en minúsculas) para filtrar en Contactos,
+     * Pipeline y Bandeja. La importación de leads pone `formulario` (y
+     * `seguimiento` a quien ya había escrito). Ver `lib/tags`.
+     */
+    tags: text("tags")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** 027 — Baja de correo (enlace o un clic). Aparte de la de WhatsApp (`optedOutAt`). */
+    emailOptedOutAt: timestamp("email_opted_out_at"),
     archivedAt: timestamp("archived_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -272,6 +283,8 @@ export const contact = pgTable(
     index("contact_org_wa_user_id_idx").on(t.organizationId, t.waUserId),
     index("contact_org_name_idx").on(t.organizationId, t.name),
     index("contact_org_nationality_idx").on(t.organizationId, t.nationality),
+    // 027: filtro por etiqueta (`tags && array[...]`).
+    index("contact_tags_gin").using("gin", t.tags),
   ]
 );
 
@@ -1484,3 +1497,164 @@ export const agentJob = pgTable(
   ]
 );
 export * from "./schema/guard";
+
+/* ============================================================
+ * 027 — Leads de formulario (CSV de Meta → WhatsApp + correo)
+ * ============================================================ */
+
+export const LEAD_IMPORT_STATUSES = ["activo", "pausado", "terminado"] as const;
+/** Estado de cada canal en una fila importada. */
+export const LEAD_SEND_STATUSES = ["pendiente", "enviado", "saltado", "fallo", "no_aplica"] as const;
+export type LeadSendStatus = (typeof LEAD_SEND_STATUSES)[number];
+
+/** Asignación de columnas guardada con la importación (ver `lib/lead-csv`). */
+export type LeadImportMapping = {
+  /** Cabecera del CSV → campo del lead (`ignore` = no se usa). */
+  columns: Record<string, string>;
+  /** Formularios de Meta del archivo: con ellos se recupera la asignación la próxima vez. */
+  formIds?: string[];
+};
+
+/** De dónde sale cada variable `{{n}}` de la plantilla de WhatsApp. */
+export type LeadTemplateVar =
+  | { source: "firstName" | "agentName" | "brandName" | "trip" }
+  | { source: "literal"; value: string };
+
+/** Lo que se leyó de una fila del CSV (y que alimenta los textos del envío). */
+export type LeadRowData = {
+  line: number;
+  name: string | null;
+  firstName: string | null;
+  lastName: string | null;
+  email: string | null;
+  phone: string | null;
+  country: string | null;
+  nationality: string | null;
+  days: string | null;
+  language: "es" | "en" | "pt";
+  metaLeadId?: string | null;
+  createdTime?: string | null;
+  campaignId?: string | null;
+  campaignName?: string | null;
+  adsetId?: string | null;
+  adsetName?: string | null;
+  adId?: string | null;
+  adName?: string | null;
+  formId?: string | null;
+  formName?: string | null;
+  platform?: string | null;
+  extra?: Record<string, string>;
+};
+
+export const leadImport = pgTable(
+  "lead_import",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id),
+    fileName: text("file_name").notNull(),
+    formLanguage: text("form_language", { enum: ["es", "en", "pt"] }),
+    mapping: jsonb("mapping").$type<LeadImportMapping>().notNull(),
+    /** Nombre de la plantilla de WhatsApp; la variante por idioma se elige al enviar. Nulo = sin WhatsApp. */
+    templateName: text("template_name"),
+    templateVars: jsonb("template_vars").$type<LeadTemplateVar[]>().notNull().default(sql`'[]'::jsonb`),
+    sendEmail: boolean("send_email").notNull().default(false),
+    extraTags: text("extra_tags").array().notNull().default(sql`'{}'::text[]`),
+    status: text("status", { enum: LEAD_IMPORT_STATUSES }).notNull().default("activo"),
+    total: integer("total").notNull().default(0),
+    created: integer("created").notNull().default(0),
+    existing: integer("existing").notNull().default(0),
+    invalid: integer("invalid").notNull().default(0),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("lead_import_org_created_idx").on(t.organizationId, t.createdAt),
+    index("lead_import_org_brand_idx").on(t.organizationId, t.brandId),
+  ]
+);
+
+export const leadImportRow = pgTable(
+  "lead_import_row",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    importId: text("import_id")
+      .notNull()
+      .references(() => leadImport.id, { onDelete: "cascade" }),
+    /** Id del lead de Meta sin `l:`; si no viene, sha1(teléfono|email|formulario|fecha). */
+    rowKey: text("row_key").notNull(),
+    contactId: text("contact_id").references(() => contact.id, { onDelete: "set null" }),
+    data: jsonb("data").$type<LeadRowData>().notNull(),
+    waStatus: text("wa_status", { enum: LEAD_SEND_STATUSES }).notNull(),
+    waReason: text("wa_reason"),
+    /** Id interno (`msg_…`) del mensaje de plantilla enviado. */
+    waMessageId: text("wa_message_id"),
+    emailStatus: text("email_status", { enum: LEAD_SEND_STATUSES }).notNull(),
+    emailReason: text("email_reason"),
+    /** Reintentos automáticos del correo (el WhatsApp fallido se reintenta a mano). */
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at"),
+    /** Cuándo salió la plantilla de WhatsApp (cuenta para el tope diario). */
+    sentAt: timestamp("sent_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    // Por empresa, no por importación: reimportar el mismo lead no reenvía.
+    uniqueIndex("lead_import_row_org_key_uq").on(t.organizationId, t.rowKey),
+    index("lead_import_row_import_idx").on(t.importId, t.createdAt),
+    index("lead_import_row_org_contact_idx").on(t.organizationId, t.contactId),
+  ]
+);
+
+/** 027 — Conector opcional `EMAIL`: SMTP de la marca (contraseña cifrada como `EncryptedValue`). */
+export const brandEmail = pgTable("brand_email", {
+  brandId: text("brand_id")
+    .primaryKey()
+    .references(() => brand.id, { onDelete: "cascade" }),
+  organizationId: text("organization_id")
+    .notNull()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  host: text("host").notNull(),
+  port: integer("port").notNull().default(587),
+  secure: boolean("secure").notNull().default(false),
+  username: text("username").notNull(),
+  passwordCipher: text("password_cipher").notNull(),
+  passwordIv: text("password_iv").notNull(),
+  passwordTag: text("password_tag").notNull(),
+  fromName: text("from_name").notNull(),
+  fromEmail: text("from_email").notNull(),
+  replyTo: text("reply_to"),
+  enabled: boolean("enabled").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/** 027 — Texto de un correo por marca, clave e idioma. Sin fila ⇒ el de `server/email/defaults`. */
+export const emailTemplate = pgTable(
+  "email_template",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    language: text("language", { enum: ["es", "en", "pt"] }).notNull(),
+    subject: text("subject").notNull(),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("email_template_brand_key_lang_uq").on(t.brandId, t.key, t.language)]
+);

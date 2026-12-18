@@ -6,6 +6,7 @@ import { ArrowLeft } from "lucide-react";
 import { FichaPanel } from "@/components/ficha-panel";
 import { EMPTY_TRAVELLER, FilePanel } from "@/components/file/file-panel";
 import { NationalityBadge } from "@/components/file/country-picker";
+import { TagEditor } from "@/components/file/tag-editor";
 import { travellerDisplayName } from "@/lib/traveller";
 import type { ContactDto, FichaDto, FichaValue, TravellerDto } from "@/lib/types";
 
@@ -89,6 +90,11 @@ export function FileView({ contactId }: { contactId: string }) {
             />
           </div>
           <div className="space-y-6">
+            <TagEditor
+              contactId={contactId}
+              tags={contact.tags ?? []}
+              onSaved={(tags) => setContact((c) => (c ? { ...c, tags } : c))}
+            />
             <div className="rounded-lg border">
               <FichaPanel ficha={ficha} onSave={saveFicha} title="Otros datos" />
             </div>

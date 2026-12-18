@@ -19,6 +19,7 @@ import {
 import { upsertFicha } from "@/server/bot/ficha";
 import { travellerPatchSchema } from "@/lib/traveller";
 import { updateTraveller } from "@/server/traveller";
+import { MAX_TAG_LEN, MAX_TAGS, normalizeTags } from "@/lib/tags";
 
 export const dynamic = "force-dynamic";
 
@@ -92,6 +93,8 @@ const patchSchema = z.object({
   ficha: z.record(z.unknown()).optional(),
   /** 024 — Parche del titular del File. Lo que escribe una persona manda sobre la IA. */
   traveller: travellerPatchSchema.optional(),
+  /** 027 — Reemplaza las etiquetas (se guardan en minúsculas, sin repetir). */
+  tags: z.array(z.string().trim().min(1).max(MAX_TAG_LEN)).max(MAX_TAGS).optional(),
 });
 
 export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
@@ -130,6 +133,7 @@ export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
   if (body.data.archived !== undefined) {
     set.archivedAt = body.data.archived ? new Date() : null;
   }
+  if (body.data.tags !== undefined) set.tags = normalizeTags(body.data.tags);
 
   const db = getDb();
   const updated = await db

@@ -18,6 +18,7 @@ import {
   countNationalities,
   useNationalityFilter,
 } from "@/components/nationality-filter";
+import { TagChips, TagFilter, countTags, useTagFilter } from "@/components/tag-filter";
 import { cn } from "@/lib/utils";
 import { ContactAvatar } from "@/components/avatar";
 import { Button } from "@/components/ui/button";
@@ -113,7 +114,11 @@ export function ConversationList({
   const natFilter = useNationalityFilter();
   const byBrand = all.filter((c) => brandFilter.visible(c.brand?.id));
   const natCounts = countNationalities(byBrand.map((c) => c.contact.nationality));
-  const conversations = byBrand.filter((c) => natFilter.visible(c.contact.nationality));
+  const tagFilter = useTagFilter();
+  const tagCounts = countTags(byBrand.map((c) => c.contact.tags));
+  const conversations = byBrand.filter(
+    (c) => natFilter.visible(c.contact.nationality) && tagFilter.visible(c.contact.tags)
+  );
   // Solo NOMBRE y TELÉFONO, como cualquier filtro de contactos. Antes también
   // miraba el preview, y como el agente nombra al dueño en sus propios
   // mensajes, buscar ese nombre devolvía media bandeja. Encima era una
@@ -239,6 +244,12 @@ export function ConversationList({
             onToggle={natFilter.toggle}
             onClear={natFilter.clear}
           />
+          <TagFilter
+            counts={tagCounts}
+            selected={tagFilter.selected}
+            onToggle={tagFilter.toggle}
+            onClear={tagFilter.clear}
+          />
         </div>
       </header>
 
@@ -347,6 +358,7 @@ export function ConversationList({
                               {countryFlag(c.contact.nationality)}
                             </span>
                           )}
+                          <TagChips tags={c.contact.tags} max={1} />
                         </span>
                         <span
                           className={cn(

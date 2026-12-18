@@ -1,5 +1,6 @@
 import { forbidUnless, withAuth } from "@/lib/api";
 import { allowedBrandIds } from "@/lib/auth/permissions";
+import { parseTagsParam } from "@/lib/tags";
 import { listConversations } from "@/server/inbox/queries";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +15,9 @@ export const GET = withAuth(async (session, req: Request) => {
     session.organizationId,
     since && !Number.isNaN(since.getTime()) ? since : undefined,
     // 023: solo las conversaciones de las marcas del usuario.
-    allowedBrandIds(session)
+    allowedBrandIds(session),
+    // 027: `?tags=formulario,seguimiento` (basta con una).
+    parseTagsParam(url.searchParams.get("tags"))
   );
   return Response.json({ conversations });
 });

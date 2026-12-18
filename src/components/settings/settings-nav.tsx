@@ -24,6 +24,9 @@ const ADS_TAB: Tab = { href: "/settings/ads", label: "Anuncios" };
 /** 017 — "Messenger" solo si el canal está encendido con CHANNELS. */
 const MESSENGER_TAB: Tab = { href: "/settings/messenger", label: "Messenger" };
 
+/** 027 — "Correo" solo con la bandera EMAIL y para quien administra marcas. */
+const EMAIL_TAB: Tab = { href: "/settings/email", label: "Correo" };
+
 /** 023 — "Marcas" es de dueño y admin: ahí se crea la segunda. */
 const BRANDS_TAB: Tab = { href: "/settings/brands", label: "Marcas" };
 
@@ -31,10 +34,12 @@ export function SettingsNav({
   agenda = false,
   atribucion = false,
   messenger = false,
+  email = false,
 }: {
   agenda?: boolean;
   atribucion?: boolean;
   messenger?: boolean;
+  email?: boolean;
 }) {
   const pathname = usePathname();
   const [managesBrands, setManagesBrands] = useState(false);
@@ -54,6 +59,7 @@ export function SettingsNav({
     ...TABS.slice(1, 2),
     ...(managesBrands ? [BRANDS_TAB] : []),
     ...TABS.slice(2),
+    ...(email && managesBrands ? [EMAIL_TAB] : []),
     ...(agenda ? [AGENDA_TAB] : []),
     ...(atribucion ? [ADS_TAB] : []),
   ];

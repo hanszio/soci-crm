@@ -49,6 +49,10 @@ const prefixes = {
   memberBrand: "mb",
   // 024 — File del pasajero
   trip: "tr",
+  // 027 — leads de formulario
+  leadImport: "li",
+  leadImportRow: "lir",
+  emailTemplate: "etpl",
 } as const;
 
 export type IdKind = keyof typeof prefixes;

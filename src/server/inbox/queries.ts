@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, arrayOverlaps, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
 import { isWindowOpen, windowRemainingMs } from "@/server/inbox/window";
@@ -56,7 +56,9 @@ export function brandRef(b: typeof schema.brand.$inferSelect): BrandRefDto {
 export async function listConversations(
   organizationId: string,
   since?: Date,
-  brandIds: string[] | null = null
+  brandIds: string[] | null = null,
+  /** 027 — Solo contactos con alguna de estas etiquetas (vacío = sin filtro). */
+  tags: string[] = []
 ): Promise<ConversationDto[]> {
   const db = getDb();
   const previewSql = sql<string | null>`(
@@ -95,7 +97,8 @@ export async function listConversations(
         organizationId,
         eq(schema.conversation.isTest, false),
         since ? gt(schema.conversation.updatedAt, since) : undefined,
-        brandIds ? inArray(schema.conversation.brandId, brandIds) : undefined
+        brandIds ? inArray(schema.conversation.brandId, brandIds) : undefined,
+        tags.length ? arrayOverlaps(schema.contact.tags, tags) : undefined
       )
     )
     .orderBy(desc(sql`coalesce(${schema.conversation.lastMessageAt}, ${schema.conversation.createdAt})`));
@@ -197,6 +200,7 @@ export function serializeConversation(
       phone: contact.phone,
       optedOutAt: contact.optedOutAt?.toISOString() ?? null,
       nationality: contact.nationality ?? null,
+      tags: contact.tags ?? [],
     },
     stageName,
     spamAt: c.spamAt?.toISOString() ?? null,

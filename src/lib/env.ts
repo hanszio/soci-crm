@@ -66,6 +66,14 @@ const envSchema = z.object({
   // conversacion, no se le reporta nada a Meta y la superficie da 404.
   // Ej.: ATRIBUCION=on
   ATRIBUCION: z.string().optional(),
+  // 027: correo de bienvenida a los leads de formulario (SMTP por marca,
+  // credenciales cifradas en Ajustes → Correo). Apagado por defecto: sin el,
+  // la importacion de leads solo hace WhatsApp y la superficie da 404.
+  // Ej.: EMAIL=on
+  EMAIL: z.string().optional(),
+  // 027: solo desarrollo, con WA_MOCK_ENABLED=true: los correos van a un
+  // outbox en memoria (GET /api/dev/email-mock) en vez de al SMTP.
+  EMAIL_MOCK: z.string().optional(),
   // 026: alta con Embedded Signup de un número que ya usa la app WhatsApp
   // Business. Apagada por defecto: sin ella la ruta responde 404 y la pantalla
   // no cambia. Necesita además META_APP_SECRET. Ej.: WA_EMBEDDED_SIGNUP=on

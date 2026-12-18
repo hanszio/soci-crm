@@ -71,6 +71,8 @@ export type ConversationDto = {
     optedOutAt: string | null;
     /** 024: nacionalidad ISO del File del pasajero. */
     nationality?: string | null;
+    /** 027: etiquetas del contacto. */
+    tags?: string[];
   };
   stageName: string | null;
   /** 020: ISO de cuando las reglas la marcaron como publicidad, o null. */
@@ -187,6 +189,10 @@ export type ContactDto = {
   ficha?: FichaDto;
   /** 024 — Datos del titular del File del pasajero. */
   traveller?: TravellerDto;
+  /** 027 — Etiquetas en minúsculas (`formulario`, `seguimiento`…). */
+  tags?: string[];
+  /** 027 — ISO de la baja de correo, o null. */
+  emailOptedOutAt?: string | null;
 };
 
 /** 024 — Titular del File del pasajero. */

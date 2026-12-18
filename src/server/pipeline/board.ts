@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, arrayOverlaps, asc, eq, inArray } from "drizzle-orm";
 import { allowedBrandIds, can } from "@/lib/auth/permissions";
 import type { SessionContext } from "@/lib/auth/session";
 import { getDb, schema } from "@/lib/db";
@@ -12,7 +12,12 @@ import { getHouseProfiles, houseFor } from "@/server/contacts/house-profile";
  * La sirven `/api/pipeline/board` y la página del Pipeline (datos iniciales);
  * el permiso `pipeline.view` lo chequea quien llama.
  */
-export async function getPipelineBoard(session: SessionContext) {
+export async function getPipelineBoard(
+  session: SessionContext,
+  /** 027 — Solo tarjetas de contactos con alguna de estas etiquetas (vacío = todas). */
+  opts: { tags?: string[] } = {}
+) {
+  const tags = opts.tags ?? [];
   const db = getDb();
   // 023: solo los leads de las marcas del usuario; los montos, si su rol los ve.
   const allowed = allowedBrandIds(session);
@@ -48,7 +53,8 @@ export async function getPipelineBoard(session: SessionContext) {
       scoped(
         schema.lead.organizationId,
         session.organizationId,
-        allowed ? inArray(schema.lead.brandId, allowed) : undefined
+        allowed ? inArray(schema.lead.brandId, allowed) : undefined,
+        tags.length ? arrayOverlaps(schema.contact.tags, tags) : undefined
       )
     )
     .orderBy(asc(schema.lead.position));
@@ -84,6 +90,7 @@ export async function getPipelineBoard(session: SessionContext) {
         name: r.contact.name,
         phone: r.contact.phone,
         nationality: r.contact.nationality,
+        tags: r.contact.tags ?? [],
       },
       conversationId: r.conversationId,
       brand: brandRef(r.brand),
