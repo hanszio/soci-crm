@@ -34,6 +34,8 @@ export const REPLY_KEYS = [
   "reofrecer_horarios",
   "no_pude_agendar",
   "pie_archivo",
+  "programa_pedido",
+  "programa_pregunta",
   "pasar_a_asesor",
   "espera",
   "un_momento",
@@ -63,6 +65,8 @@ export const REPLY_KEY_META: Record<ReplyKey, { label: string; hint: string; gro
   reofrecer_horarios: { group: "Agenda", label: "Volver a ofrecer", hint: "Cuando el horario pedido no estaba en la lista." },
   no_pude_agendar: { group: "Agenda", label: "No se pudo agendar", hint: "Fallo al reservar." },
   pie_archivo: { group: "Otros", label: "Acompañar un archivo", hint: "Texto que va con el PDF o la imagen." },
+  programa_pedido: { group: "Otros", label: "Enviar el programa pedido", hint: "Cuando piden un programa por su duración (p. ej. desde un anuncio) y se envía su archivo." },
+  programa_pregunta: { group: "Otros", label: "Después de enviar el programa", hint: "La pregunta que sigue al archivo." },
   pasar_a_asesor: { group: "Otros", label: "Pasar a una persona", hint: "Antes de dejar la conversación al equipo." },
   espera: { group: "Otros", label: "Pedir un momento", hint: "Cuando algo falla y el equipo va a responder." },
   un_momento: { group: "Conversación", label: "Un momento", hint: "Aviso corto cuando la respuesta tarda unos segundos en estar lista." },
@@ -133,6 +137,14 @@ const USTED: Record<ReplyKey, string[]> = {
     "Le comparto el detalle.",
     "Le envío la información para que la revise.",
     "Aquí está. Cualquier duda me dice.",
+  ],
+  programa_pedido: [
+    "¡Qué gusto que le interese! Aquí tiene el programa completo, día por día.",
+    "¡Excelente elección! Le comparto el programa completo, día por día.",
+  ],
+  programa_pregunta: [
+    "¿Para qué fecha está pensando viajar y cuántas personas serían?",
+    "Cuénteme, ¿para cuándo sería el viaje y cuántas personas van?",
   ],
   pasar_a_asesor: [
     "Claro, le paso con un asesor. En un momento le atiende.",
@@ -228,6 +240,14 @@ const TU: Record<ReplyKey, string[]> = {
     "Tuve un problema al agendar. Lo veo con el equipo y te escribo.",
   ],
   pie_archivo: ["Aquí tienes la información.", "Te comparto el detalle.", "Te envío la información para que la revises.", "Aquí está. Cualquier duda me dices."],
+  programa_pedido: [
+    "¡Qué gusto que te interese! Aquí tienes el programa completo, día por día.",
+    "¡Excelente elección! Te comparto el programa completo, día por día.",
+  ],
+  programa_pregunta: [
+    "¿Para qué fecha estás pensando viajar y cuántas personas serían?",
+    "Cuéntame, ¿para cuándo sería el viaje y cuántas personas van?",
+  ],
   pasar_a_asesor: [
     "Claro, te paso con un asesor. En un momento te atiende.",
     "Enseguida te atiende una persona del equipo.",
@@ -314,6 +334,14 @@ const EN: Record<ReplyKey, string[]> = {
     "I had a problem booking it. I'll look into it with the team and write back.",
   ],
   pie_archivo: ["Here is the information.", "Sharing the details with you.", "I'm sending you the information to review.", "Here it is. Let me know if you have any questions."],
+  programa_pedido: [
+    "So glad you're interested! Here is the full day-by-day program.",
+    "Great choice! Here is the complete day-by-day program.",
+  ],
+  programa_pregunta: [
+    "When are you thinking of traveling, and how many people would it be?",
+    "Tell me, when would the trip be and how many of you are coming?",
+  ],
   pasar_a_asesor: [
     "Sure, I'll put you through to an advisor. They'll be with you shortly.",
     "Someone from the team will be with you in a moment.",
@@ -400,6 +428,14 @@ const PT: Record<ReplyKey, string[]> = {
     "Tive um problema ao agendar. Verifico com a equipe e te escrevo.",
   ],
   pie_archivo: ["Aqui está a informação.", "Compartilho os detalhes com você.", "Envio a informação para você conferir.", "Aqui está. Qualquer dúvida me fala."],
+  programa_pedido: [
+    "Que alegria receber seu contato! Aqui está o roteiro completo, dia a dia.",
+    "Ótima escolha! Aqui está o roteiro completo, dia a dia.",
+  ],
+  programa_pregunta: [
+    "Para quando você está pensando em viajar, e quantas pessoas são?",
+    "Me conta, para quando seria a viagem e quantas pessoas vão?",
+  ],
   pasar_a_asesor: [
     "Claro, vou te passar para um consultor. Em instantes ele te atende.",
     "Já, já uma pessoa da equipe te atende.",

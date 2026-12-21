@@ -1,4 +1,4 @@
-import { asc, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import type { Audience } from "@/lib/db/schema";
 import { newId } from "@/lib/db/ids";
@@ -15,6 +15,7 @@ import { SendError, sendMediaMessage, sendText } from "@/server/inbox/send";
 import { bubblesFor, queueFollowUps } from "@/server/jobs/bubbles";
 import { polishWording, wantsVoseo } from "@/server/ai/wording";
 import { getSendableItem, listActiveItems, readItemFile } from "@/server/catalog/items";
+import { isPlainRequest, matchByDuration, prioritize, renderDurationMatch } from "@/server/catalog/match";
 import { jevEnabled } from "@/server/jev/flag";
 import { decideTurn, markDecision } from "@/server/jev/decide";
 import { isCourtesyPlan, type Plan } from "@/server/jev/route";
@@ -316,7 +317,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     )
     .orderBy(asc(schema.kbEntry.createdAt));
   // 025: con el servicio en curso no hay catálogo de ventas.
-  const catalog = operations
+  let catalog = operations
     ? []
     : await listActiveItems(organizationId, brandId).catch((err) => {
         console.warn(`[agente] no pude leer el catálogo: ${err}`);
@@ -330,7 +331,8 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         .select({ fileName: schema.mediaAsset.fileName })
         .from(schema.message)
         .innerJoin(schema.mediaAsset, eq(schema.mediaAsset.id, schema.message.mediaAssetId))
-        .where(eq(schema.message.conversationId, conversationId));
+        // Lo que WhatsApp rechazó no llegó: se puede volver a mandar.
+        .where(and(eq(schema.message.conversationId, conversationId), ne(schema.message.status, "failed")));
       for (const r of sent) if (r.fileName) sentFileNames.add(r.fileName);
     } catch (err) {
       console.warn(`[agente] no pude leer los archivos enviados: ${err}`);
@@ -411,22 +413,45 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   }
   const retrievalContext = buildRetrievalContext(convo, adHeadline);
 
+  // Piden un programa por su duración (el texto típico de un anuncio): qué
+  // archivo es lo decide el código. Si el mensaje es solo ese pedido, el
+  // archivo sale ya, sin modelo; si trae algo más, el modelo contesta sabiendo
+  // cuál es y el archivo va con su respuesta.
+  const alreadySent = new Set(
+    catalog
+      .filter((it) => usedTexts.some((t) => t.includes(`[archivo: ${it.title}]`)) || sentFileNames.has(it.fileName))
+      .map((it) => it.id)
+  );
+  const durationMatch =
+    !courtesyOnly && lastInbound.text
+      ? matchByDuration(catalog, lastInbound.text, language, primaryLanguage)
+      : null;
+  catalog = prioritize(catalog, durationMatch);
+  const only = durationMatch?.exact.length === 1 ? durationMatch.exact[0]! : null;
+  const requestedItem = only && !alreadySent.has(only.id) ? only : null;
+
   // 018 — Jev decide primero. En modo `on`, lo que alcanza su umbral sale por
   // el carril directo (banco de respuestas, ficha, agenda, archivo) sin LLM;
   // en `shadow` solo se registra. Si Jev falla o duda, el turno sigue igual
   // que siempre.
-  let direct: AgentActionType | null = null;
+  let direct: AgentActionType | null =
+    requestedItem && lastInbound.text && isPlainRequest(lastInbound.text)
+      ? {
+          action: "send_product",
+          itemId: requestedItem.id,
+          caption: say("programa_pedido"),
+          reply: say("programa_pregunta"),
+        }
+      : null;
   let decisionId: string | null = null;
-  if (jevEnabled() && profile.jevMode !== "off" && lastInbound.text) {
+  if (!direct && jevEnabled() && profile.jevMode !== "off" && lastInbound.text) {
     const lastOut = outs[outs.length - 1]?.text ?? "";
     const decided = await decideTurn({
       organizationId,
       conversationId,
       agenda,
       lastOutIsQuestion: /\?\s*$/.test(lastOut.trim()),
-      sentItemIds: catalog
-        .filter((it) => usedTexts.some((t) => t.includes(`[archivo: ${it.title}]`)) || sentFileNames.has(it.fileName))
-        .map((it) => it.id),
+      sentItemIds: [...alreadySent],
       context: {
         business: { name: branding?.name ?? "el negocio", agent: profile.name },
         history: convo,
@@ -516,6 +541,8 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           firstTurn,
           greeting,
           catalog,
+          sentFiles: catalog.filter((it) => alreadySent.has(it.id)).map((it) => it.title),
+          durationHint: renderDurationMatch(durationMatch, alreadySent),
           passages,
           language,
           primaryLanguage,
@@ -684,6 +711,17 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       llmAction: result.data.action,
       ...(retrievalLog ? { retrieval: retrievalLog } : {}),
     });
+  }
+
+  // El modelo contestó pero no adjuntó el programa que pidieron: va con su
+  // respuesta. Las demás acciones (traspaso, cita, etapa) se respetan.
+  if (!direct && requestedItem && decidedAction.action === "reply") {
+    decidedAction = {
+      action: "send_product",
+      itemId: requestedItem.id,
+      caption: say("programa_pedido"),
+      reply: decidedAction.text,
+    };
   }
 
   // Redacción: español neutro y sin palabras de otro idioma. Determinista,

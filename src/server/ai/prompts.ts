@@ -192,6 +192,10 @@ export function buildAgentSystemPrompt(input: {
   greeting?: string | null;
   /** T5.1 — archivos activos del catálogo. */
   catalog?: CatalogForPrompt[];
+  /** Títulos de los archivos que ya salieron en esta conversación. */
+  sentFiles?: string[];
+  /** Qué archivo corresponde a la duración que pidió el cliente (`renderDurationMatch`). */
+  durationHint?: string | null;
   /**
    * 019 — fragmentos del conocimiento documental recuperados para ESTE turno.
    * Vacío u omitido, el prompt es idéntico al de antes de existir el módulo.
@@ -314,6 +318,10 @@ export function buildAgentSystemPrompt(input: {
     renderPassages(input.passages ?? []),
     renderCatalogContent(input.catalog ?? []),
     renderCatalog(input.catalog ?? []),
+    input.sentFiles?.length
+      ? `ARCHIVOS QUE YA ENVIASTE en esta conversación (no los repitas salvo que te los vuelvan a pedir): ${input.sentFiles.join("; ")}`
+      : null,
+    input.durationHint ?? null,
     operations ? null : `Etapas del pipeline disponibles: ${stageNames}`,
     input.businessHours ?? null,
     input.now ? `Fecha y hora actual: ${input.now}` : null,
