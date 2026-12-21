@@ -29,6 +29,7 @@ const HANDOFF_LABELS: Record<string, string> = {
   manual_reply: "Respondiste desde el teléfono — IA en pausa",
   cita_agendada: "Cita agendada — el equipo continúa",
   borrar_datos: "Pidió borrar sus datos",
+  pais_restringido: "Meta no deja escribir a su país todavía — contáctalo por otro medio",
 };
 
 export function ContactPanel({

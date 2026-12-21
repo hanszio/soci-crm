@@ -39,6 +39,8 @@ const DESCRIPTIONS: Record<number, string> = {
     "La plantilla está pausada por baja calidad: Meta no la deja enviar hasta que se recupere.",
   132016:
     "La plantilla fue deshabilitada por calidad y ya no se puede enviar.",
+  130497:
+    "Meta todavía no deja a este número escribir a clientes de ese país (pasa con Brasil e Indonesia mientras la cuenta es nueva). La IA quedó en pausa: contáctalo por otro medio, por ejemplo el WhatsApp normal del negocio.",
   133010: "El número no está registrado en la Cloud API.",
   368: "El número está temporalmente bloqueado por infringir las políticas de Meta.",
 };

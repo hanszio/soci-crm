@@ -2751,6 +2751,50 @@ async function idiomasBlock() {
     return (await textsTo(BAJA)).slice(before);
   })();
   ok("tras la baja el agente ya no le escribe", despues.length === 0, JSON.stringify(despues));
+
+  console.log("\n== Meta 130497: no deja escribir a ese país ==");
+  // Caso real (2026-12-21): cliente de Brasil, la cuenta nueva no puede
+  // escribirle. La IA debe pausarse en vez de seguir mandando a la nada.
+  const BR = `55119${String(Date.now()).slice(-8)}`;
+  const br1 = await say(BR, "Oi, gostaria de saber mais sobre os passeios para 2 pessoas");
+  ok("130497: el agente contesta al cliente de Brasil", typeof br1 === "string", JSON.stringify(br1));
+  const outBr = ((await (await fetch(`${BASE}/api/dev/wa-mock/outbox`)).json()).outbox ?? [])
+    .filter((e) => String(e.to).endsWith(tail(BR)));
+  const fallo = await api("/api/dev/wa-mock/status", {
+    method: "POST",
+    body: JSON.stringify({
+      waMessageId: outBr[outBr.length - 1]?.waMessageId,
+      status: "failed",
+      errorCode: 130497,
+      errorMessage: "Business account is restricted from messaging users in this country.",
+    }),
+  });
+  ok("130497: Meta avisa que el mensaje falló", fallo.res.ok, JSON.stringify(fallo.json));
+  await sleep(800);
+  const convBr = ((await api("/api/conversations")).json?.conversations ?? [])
+    .find((c) => (c.contact.phone ?? "").endsWith(tail(BR)));
+  ok(
+    "130497: la conversación pasa al equipo con su motivo",
+    Boolean(convBr?.handoffAt) && convBr?.handoffReason === "pais_restringido",
+    JSON.stringify({ handoffAt: convBr?.handoffAt, reason: convBr?.handoffReason })
+  );
+  const msgsBr = (await api(`/api/conversations/${convBr?.id}/messages`)).json?.messages ?? [];
+  const fallido = msgsBr.find((m) => m.status === "failed");
+  ok(
+    "130497: el mensaje fallido explica qué pasa y qué hacer, en español",
+    /otro medio/.test(fallido?.error ?? "") && /130497/.test(fallido?.error ?? ""),
+    JSON.stringify(fallido?.error)
+  );
+  const trasFallo = await (async () => {
+    const before = (await textsTo(BR)).length;
+    await api("/api/dev/wa-mock/inbound", {
+      method: "POST",
+      body: JSON.stringify({ phoneNumberId: IPN, from: BR, name: "Lead Idiomas", text: "e o preço?", waMessageId: `wamid.e2e.021.${RUN}.${n++}` }),
+    });
+    await sleep(4000);
+    return (await textsTo(BR)).slice(before);
+  })();
+  ok("130497: después la IA ya no le vuelve a escribir", trasFallo.length === 0, JSON.stringify(trasFallo));
 }
 
 /* ============================================================

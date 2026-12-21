@@ -16,6 +16,9 @@ describe("describeSendError (fallo real del 2026-08-05)", () => {
     expect(describeSendError(132001)).toMatch(/plantilla/i);
     expect(describeSendError(132015)).toMatch(/pausada/i);
     expect(describeSendError(131026)).toMatch(/no puede recibir/i);
+    // 2026-12-21: cliente de Brasil, cuenta nueva de Andean.
+    expect(describeSendError(130497, "Business account is restricted from messaging users in this country.")).toMatch(/otro medio/);
+    expect(describeSendError(130497)).not.toMatch(/Business account/);
   });
 
   it("código desconocido → conserva el texto crudo de Meta y el número", () => {

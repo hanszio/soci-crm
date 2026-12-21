@@ -563,6 +563,8 @@ export const conversation = pgTable(
         "manual_reply",
         "cita_agendada",
         "borrar_datos",
+        // pais_restringido = Meta no deja escribir a ese país (130497).
+        "pais_restringido",
       ],
     }),
     lastInboundAt: timestamp("last_inbound_at"),

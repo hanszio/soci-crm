@@ -29,7 +29,8 @@ export type HandoffReason =
   | "error"
   | "ventana"
   | "cita_agendada"
-  | "borrar_datos";
+  | "borrar_datos"
+  | "pais_restringido";
 
 /**
  * Pasa la conversación a una persona. Vivía en `pipeline.ts`; se movió aquí
