@@ -10,6 +10,7 @@ import {
   Inbox,
   Kanban,
   LogOut,
+  Megaphone,
   Settings,
   Sparkles,
   Users,
@@ -47,6 +48,13 @@ const AGENDA_ITEM: NavItem = {
   icon: CalendarDays,
 };
 
+/** Campañas de WhatsApp Web: solo con `WA_WEB_EXT`. */
+const CAMPAIGNS_ITEM: NavItem = {
+  href: "/campaigns",
+  label: "Campañas",
+  icon: Megaphone,
+};
+
 /**
  * Un renglón del menú, como el `side-item` del mockup de la landing: texto
  * semibold, esquinas de 9px y, activo, lavado del acento con tinta azul.
@@ -76,6 +84,7 @@ export function AppNav({
   agenda = false,
   pipeline = false,
   operations = false,
+  campaigns = false,
   open = false,
   onClose,
 }: {
@@ -97,6 +106,8 @@ export function AppNav({
   /** 023 — Qué ve el rol: lo decide el servidor con la tabla de permisos. */
   pipeline?: boolean;
   operations?: boolean;
+  /** Bandera `WA_WEB_EXT` y permiso de administrar campañas. */
+  campaigns?: boolean;
   /** Solo aplica por debajo de `lg`: en escritorio el lateral es fijo. */
   open?: boolean;
   onClose?: () => void;
@@ -140,7 +151,9 @@ export function AppNav({
     ...NAV.slice(0, 2),
     ...(operations ? [OPERATIONS_ITEM] : []),
     ...(agenda ? [AGENDA_ITEM] : []),
-    ...NAV.slice(2),
+    ...NAV.slice(2, 3),
+    ...(campaigns ? [CAMPAIGNS_ITEM] : []),
+    ...NAV.slice(3),
   ].filter((item) => pipeline || item.href !== "/pipeline");
 
   return (

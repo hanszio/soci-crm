@@ -27,6 +27,9 @@ const MESSENGER_TAB: Tab = { href: "/settings/messenger", label: "Messenger" };
 /** 027 — "Correo" solo con la bandera EMAIL y para quien administra marcas. */
 const EMAIL_TAB: Tab = { href: "/settings/email", label: "Correo" };
 
+/** Extensión de WhatsApp Web: bandera WA_WEB_EXT y quien administra marcas. */
+const WAWEB_TAB: Tab = { href: "/settings/waweb", label: "Extensión de WhatsApp Web" };
+
 /** 023 — "Marcas" es de dueño y admin: ahí se crea la segunda. */
 const BRANDS_TAB: Tab = { href: "/settings/brands", label: "Marcas" };
 
@@ -35,11 +38,13 @@ export function SettingsNav({
   atribucion = false,
   messenger = false,
   email = false,
+  waweb = false,
 }: {
   agenda?: boolean;
   atribucion?: boolean;
   messenger?: boolean;
   email?: boolean;
+  waweb?: boolean;
 }) {
   const pathname = usePathname();
   const [managesBrands, setManagesBrands] = useState(false);
@@ -60,6 +65,7 @@ export function SettingsNav({
     ...(managesBrands ? [BRANDS_TAB] : []),
     ...TABS.slice(2),
     ...(email && managesBrands ? [EMAIL_TAB] : []),
+    ...(waweb && managesBrands ? [WAWEB_TAB] : []),
     ...(agenda ? [AGENDA_TAB] : []),
     ...(atribucion ? [ADS_TAB] : []),
   ];
@@ -70,7 +76,7 @@ export function SettingsNav({
           key={t.href}
           href={t.href}
           className={cn(
-            "block shrink-0 whitespace-nowrap rounded-sm px-3 py-2 text-[13.5px] font-semibold transition-colors",
+            "block shrink-0 whitespace-nowrap sm:whitespace-normal rounded-sm px-3 py-2 text-[13.5px] font-semibold transition-colors",
             pathname.startsWith(t.href)
               ? "bg-brand-tint text-brand-text"
               : "text-text-2 hover:bg-accent hover:text-foreground"

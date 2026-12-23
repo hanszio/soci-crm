@@ -8,6 +8,7 @@ import { getBranding } from "@/server/branding";
 import { AppShell } from "@/components/app-shell";
 import { resolveBuildCommit } from "@/lib/version";
 import { agendaEnabled } from "@/server/agenda/flag";
+import { waWebEnabled } from "@/server/waweb/flag";
 
 export default async function AppLayout({
   children,
@@ -36,6 +37,7 @@ export default async function AppLayout({
       agenda={agendaEnabled()}
       pipeline={can(session, "pipeline.view")}
       operations={can(session, "operations.view")}
+      campaigns={waWebEnabled() && can(session, "brands.manage")}
     >
       {children}
     </AppShell>

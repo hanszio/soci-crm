@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Fixture de WhatsApp Web</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 0; display: flex; }
+  #rail { width: 60px; } #side { width: 260px; } #main { width: 480px; }
+  [contenteditable] { border: 1px solid #999; min-height: 24px; white-space: pre-wrap; }
+  [role="row"] { display: flex; justify-content: flex-start; margin: 4px 0; }
+  [role="row"][data-fixture-dir="out"] { justify-content: flex-end; }
+  [data-testid="msg-container"] { max-width: 70%; }
+  [data-testid="quoted-message"] { border-left: 3px solid #999; padding-left: 4px; }
+  .message-out { text-align: right; }
+  #preview, #discard, .invalid { position: fixed; left: 340px; top: 80px; width: 420px; background: #fff; border: 2px solid #333; padding: 12px; }
+  #discard, .invalid { top: 200px; z-index: 2; }
+</style>
+</head>
+<body>
+<header id="rail"><div><button type="button" aria-label="Chats" data-navbar-item="true">C</button></div></header>
+<div id="side"><header><h1>WhatsApp</h1></header><div id="pane-side">Chats</div></div>
+<div id="main">
+  <header><span dir="auto" id="title"></span></header>
+  <div class="copyable-area" id="messages"></div>
+  <footer></footer>
+</div>
+<script>
+  // Lo mínimo de WhatsApp Web que leen y usan los selectores de la extensión.
+  (() => {
+    const $ = (s) => document.querySelector(s);
+    const footer = $("#main footer");
+    let serial = 0;
+    let legacy = new URLSearchParams(location.search).has("legacy");
+    let lastDir = null;
+    // Sobrevive a una recarga (como WhatsApp): lo enviado, los chats por número y qué números fallan.
+    const store = (key, fallback) => JSON.parse(sessionStorage.getItem(key) ?? "null") ?? fallback;
+    const keep = (key, value) => sessionStorage.setItem(key, JSON.stringify(value));
+    /** `{ phone, text, file? }` por cada envío. */
+    window.__sent = store("sent", []);
+    /** Los `input` de la caja y del comentario: `{ phone, where }`. */
+    window.__inputs = [];
+    const chats = store("chats", {});
+    const lists = store("lists", { invalid: [], blocked: [] });
+    let phone = null;
+    /** Contactos guardados con otro nombre: `{ [phone]: { name, shown } }`; `shown` es el número del panel. */
+    const contacts = store("contacts", {});
+
+    function el(tag, attrs = {}, ...children) {
+      const node = document.createElement(tag);
+      for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, value);
+      node.append(...children);
+      return node;
+    }
+
+    const hash = () => (++serial).toString(16).padStart(6, "0") + Date.now().toString(16);
+
+    /**
+     * m: { dir, text, author?, quoted?: { author, text }, tail?: false, status?: false }
+     * `tail` y `status` en false quitan esas señales para probar la herencia.
+     */
+    function bubble(m) {
+      const { dir, text, author, quoted } = m;
+      const first = dir !== lastDir;
+      lastDir = dir;
+      const who = author ?? (dir === "out" ? "Dueño de la cuenta" : $("#title").textContent);
+
+      const copyable = el("div", {
+        class: "copyable-text",
+        "data-pre-plain-text": `[10:32, 21/12/2026] ${who}: `,
+      });
+      if (quoted) {
+        copyable.append(
+          el("div", { "data-testid": "quoted-message" },
+            el("span", { "data-testid": "author" }, quoted.author),
+            el("span", { class: "selectable-text" }, quoted.text))
+        );
+      }
+      copyable.append(el("span", { class: "selectable-text", "data-testid": "selectable-text" }, text));
+
+      if (legacy) {
+        const row = el("div", {
+          class: `focusable-list-item message-${dir}`,
+          "data-id": `${dir}_${hash()}`,
+          "data-fixture-dir": dir,
+        }, copyable);
+        $("#messages").append(row);
+        return;
+      }
+
+      const container = el("div", { "data-testid": "msg-container" });
+      if (first && m.tail !== false) {
+        container.append(el("span", { "data-icon": `tail-${dir}`, "data-testid": `tail-${dir}` }));
+      }
+      if (author && dir === "in" && first) container.append(el("span", { "data-testid": "author" }, author));
+      container.append(copyable);
+      if (dir === "out" && m.status !== false) {
+        container.append(el("div", { "data-testid": "msg-meta" }, el("span", { "aria-label": " Leído " }, "✓✓")));
+      }
+      const id = hash();
+      const item = el("div", { class: "focusable-list-item", "data-testid": `conv-msg-${id}`, "data-id": id }, container);
+      // `data-fixture-dir` es solo para alinear y para la prueba: la extensión no lo lee.
+      $("#messages").append(el("div", { role: "row", "data-fixture-dir": dir }, item));
+    }
+
+    const trackInputs = (node, where) => node.addEventListener("input", () => window.__inputs.push({ phone, where }));
+
+    function sent(text, file) {
+      bubble({ dir: "out", text });
+      window.__sent.push({ phone, text, ...(file ? { file } : {}) });
+      keep("sent", window.__sent);
+      if (phone) {
+        (chats[phone] ??= []).push(text);
+        keep("chats", chats);
+      }
+    }
+
+    function resetFooter() {
+      const box = document.createElement("div");
+      box.contentEditable = "true";
+      trackInputs(box, "box");
+      box.setAttribute("data-lexical-editor", "true");
+      const send = el("button", { type: "button", id: "send", "aria-label": "Enviar" }, "➤");
+      send.addEventListener("click", () => {
+        const text = box.innerText.trim();
+        if (!text) return;
+        box.textContent = "";
+        sent(text);
+      });
+      // Pegar un archivo abre la vista previa; pegar texto se deja como está.
+      box.addEventListener("paste", (event) => {
+        const file = event.clipboardData?.files[0];
+        if (!file) return;
+        event.preventDefault();
+        openPreview(file);
+      });
+      footer.replaceChildren(box, send);
+    }
+
+    const closePreview = () => {
+      $("#preview")?.remove();
+      $("#discard")?.remove();
+    };
+
+    function openPreview(file) {
+      closePreview();
+      const caption = el("div", { contenteditable: "true", "aria-label": "Añade un comentario" });
+      trackInputs(caption, "caption");
+      const send = el("div", { role: "button", "aria-label": "Enviar 1 seleccionado" }, "➤");
+      send.addEventListener("click", () => {
+        const text = caption.innerText.trim();
+        closePreview();
+        sent(text ? `${file.name}\n${text}` : file.name, { name: file.name, type: file.type, size: file.size, caption: text });
+      });
+      $("#main").append(el("div", { id: "preview" }, el("div", {}, file.name), caption, send));
+    }
+
+    // Escape con la vista previa abierta pregunta antes de descartar.
+    document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || !$("#preview") || $("#discard")) return;
+      const discard = el("button", { type: "button" }, "Descartar");
+      const cancel = el("button", { type: "button" }, "Cancelar");
+      discard.addEventListener("click", closePreview);
+      cancel.addEventListener("click", () => $("#discard").remove());
+      document.body.append(el("div", { role: "dialog", id: "discard" }, "¿Quieres descartar la selección?", discard, cancel));
+    });
+
+    const closeInfo = () => {
+      $('[data-testid="drawer-right"]')?.remove();
+      $('[title="Información de contacto"]')?.remove();
+    };
+
+    /** «Información de contacto»: el número aparece un instante después del panel. */
+    function addInfoButton(name, shown) {
+      const opener = el("div", { role: "button", title: "Información de contacto" }, "ⓘ");
+      opener.addEventListener("click", () => {
+        if ($('[data-testid="drawer-right"]')) return;
+        window.__infoOpened = (window.__infoOpened ?? 0) + 1;
+        const close = el("button", { type: "button", "aria-label": "Cerrar" }, "✕");
+        const number = el("span", { "data-testid": "contact-info-secondary-title" });
+        const drawer = el("div", { "data-testid": "drawer-right" }, close,
+          el("div", { "data-testid": "chat-info-drawer" }, el("h2", {}, name), number));
+        close.addEventListener("click", () => drawer.remove());
+        document.body.append(drawer);
+        setTimeout(() => number.append(shown), 200);
+      });
+      $("#main header").append(opener);
+    }
+
+    // El enlace api.whatsapp.com abre el chat sin salir de la página.
+    document.addEventListener("click", (event) => {
+      const link = event.target.closest?.('a[href^="https://api.whatsapp.com/send"]');
+      if (!link) return;
+      event.preventDefault();
+      const wanted = new URL(link.href).searchParams.get("phone");
+      setTimeout(() => {
+        if (lists.invalid.includes(wanted)) {
+          const accept = el("button", { type: "button" }, "OK");
+          const dialog = el("div", { role: "dialog", class: "invalid" }, `El número +${wanted} no está en WhatsApp.`, accept);
+          accept.addEventListener("click", () => dialog.remove());
+          document.body.append(dialog);
+          return;
+        }
+        const contact = contacts[wanted];
+        window.__wa.openChat(contact?.name ?? `+${wanted}`, (chats[wanted] ?? []).map((text) => ({ dir: "out", text })));
+        if (contact) addInfoButton(contact.name, contact.shown);
+        phone = wanted;
+        if (lists.blocked.includes(wanted)) window.__wa.block();
+      }, 150);
+    });
+
+    window.__wa = {
+      /** Las clases `message-in`/`message-out` de versiones anteriores. */
+      useLegacyDom(value) {
+        legacy = value;
+      },
+      /** messages: ver `bubble`. */
+      openChat(title, messages) {
+        phone = null;
+        closePreview();
+        closeInfo();
+        $("#title").textContent = title;
+        $("#messages").replaceChildren();
+        resetFooter();
+        lastDir = null;
+        for (const m of messages) bubble(m);
+      },
+      /** El chat de `number` se titula `name`; su panel de información muestra `shown`. */
+      saveContact(number, name, shown) {
+        contacts[number] = { name, shown };
+        keep("contacts", contacts);
+      },
+      receive(text, author) {
+        bubble({ dir: "in", text, author });
+      },
+      block() {
+        const notice = document.createElement("div");
+        notice.setAttribute("data-testid", "block-message");
+        notice.textContent = "Bloqueaste a este contacto";
+        footer.replaceChildren(notice);
+      },
+      /** Números sin WhatsApp y números que bloqueamos. */
+      setNumbers(invalid, blocked) {
+        Object.assign(lists, { invalid, blocked });
+        keep("lists", lists);
+      },
+      /** Con el código QR a la vista, WhatsApp está desvinculado. */
+      logout(value) {
+        $("#qr")?.remove();
+        if (value) document.body.append(el("canvas", { id: "qr", "aria-label": "Código QR" }));
+      },
+    };
+
+    window.__wa.openChat("Viajera Fixture", [
+      { dir: "in", text: "Hola, quiero información" },
+      { dir: "out", text: "Claro, ¿para cuántas personas?" },
+      { dir: "in", text: "Somos 2 adultos, ¿qué recomiendan?" },
+    ]);
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "Soci para WhatsApp Web",
+  "version": "0.1.0",
+  "description": "Atiende desde WhatsApp Web con el agente de tu marca en Soci.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://web.whatsapp.com/*",
+    "http://localhost:3100/*",
+    "https://soci-staging.vibedigital.agency/*",
+    "https://soci.vibedigital.agency/*"
+  ],
+  "background": { "service_worker": "service-worker.js" },
+  "content_scripts": [{
+    "matches": ["https://web.whatsapp.com/*"],
+    "js": ["content/selectors.js", "content/dom.js", "content/panel.js", "content/campaign.js", "content/main.js"],
+    "css": ["content/panel.css"],
+    "run_at": "document_idle"
+  }],
+  "icons": { "16": "icons/icon-16.png", "48": "icons/icon-48.png", "128": "icons/icon-128.png" },
+  "action": { "default_title": "Soci para WhatsApp Web" }
+}

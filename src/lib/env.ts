@@ -61,6 +61,9 @@ const envSchema = z.object({
   // 015: motor de agenda. Apagado por defecto — sin el, toda la superficie de
   // agenda responde 404 y la UI no la menciona. Ej.: AGENDA=on
   AGENDA: z.string().optional(),
+  // Extension de Chrome para WhatsApp Web. Apagada por defecto: sin ella su
+  // superficie responde 404. Ej.: WA_WEB_EXT=on
+  WA_WEB_EXT: z.string().optional(),
   // 016: atribucion de anuncios y reporte a la Conversions API de Meta.
   // Apagada por defecto: sin ella no se captura de que anuncio vino una
   // conversacion, no se le reporta nada a Meta y la superficie da 404.

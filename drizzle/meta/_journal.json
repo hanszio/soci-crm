@@ -218,6 +218,27 @@
       "when": 1797611040152,
       "tag": "0030_leads_formulario",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797892254774,
+      "tag": "0031_waweb_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797981884852,
+      "tag": "0032_waweb_campaigns",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797984842913,
+      "tag": "0033_waweb_license",
+      "breakpoints": true
     }
   ]
 }

@@ -14,6 +14,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import postgres from "postgres";
 
 const BASE = process.env.APP_BASE_URL ?? "http://localhost:3000";
 const BOT_KEY = process.env.BOT_API_KEY;
@@ -994,6 +995,9 @@ async function main() {
   await coexistenciaChecks(); // 023 paso 12a
   await embeddedSignupChecks(); // 023 paso 12b
   await plantillaMarcasChecks(); // 023 paso 13
+  await wawebChecks(); // extensión de WhatsApp Web
+  await wawebKnowledgeChecks(); // conocimiento desde la extensión
+  await wawebCampaignChecks(); // campañas de WhatsApp Web
 
   console.log(`\n===== ${checks - failures}/${checks} checks OK, ${failures} fallos =====`);
   process.exit(failures > 0 ? 1 : 0);
@@ -4030,4 +4034,526 @@ async function embeddedSignupChecks() {
     conn?.phoneNumberId === `PN-WABA-ES-${RUN}` && conn?.coexistence?.onboardingMode === "coexistence" && conn?.coexistence?.history === "requested",
     JSON.stringify(conn)
   );
+}
+
+/* ============================================================
+ * Extensión de WhatsApp Web (WA_WEB_EXT): el agente contesta un chat leído en
+ * WhatsApp Web sobre el sandbox, sin que nada salga a Meta. Empresa propia.
+ * ============================================================ */
+async function wawebChecks() {
+  console.log("\n== Extensión de WhatsApp Web ==");
+  if ((await api("/api/settings/waweb-tokens")).res.status === 404) {
+    const off = await api("/api/waweb/reply", { method: "POST", body: "{}" });
+    ok("WA_WEB_EXT apagada: /api/waweb/reply responde 404", off.res.status === 404, `status=${off.res.status}`);
+    console.log("  (WA_WEB_EXT apagada: el resto del bloque se salta)");
+    return;
+  }
+  const OWNER = { email: "waweb-e2e@vocero.test", password: "password-e2e-123" };
+  const mainCookie = cookie;
+  const created = await api("/api/platform/organizations", {
+    method: "POST",
+    body: JSON.stringify({ name: "WA Web E2E", ownerEmail: OWNER.email, ownerPassword: OWNER.password, ownerName: "Dueña WA Web" }),
+  });
+  ok("waweb: la empresa propia del bloque se crea (201)", created.res.status === 201, JSON.stringify(created.json));
+  const organizationId = created.json?.organization?.organizationId;
+  // Con la sesión del propietario de la plataforma, que es quien da licencias.
+  const platformCookie = cookie;
+  const licenciar = async (seats, validUntil = null) => {
+    const own = cookie;
+    cookie = platformCookie;
+    const res = await api("/api/platform/waweb-licenses", {
+      method: "PUT",
+      body: JSON.stringify({ organizationId, seats, validUntil }),
+    });
+    cookie = own;
+    return res;
+  };
+  cookie = "";
+  try {
+    const login = await api("/api/auth/sign-in/email", { method: "POST", body: JSON.stringify(OWNER) });
+    ok("waweb: su dueña inicia sesión", login.res.ok && cookie !== "", `status=${login.res.status}`);
+    if (login.res.ok) await wawebBlock({ organizationId, licenciar });
+  } finally {
+    cookie = mainCookie;
+  }
+}
+
+async function wawebBlock({ organizationId, licenciar }) {
+  const RUN = Date.now().toString(36);
+  const outboxCount = async () =>
+    ((await (await fetch(`${BASE}/api/dev/wa-mock/outbox`)).json()).outbox ?? []).length;
+  // Como la extensión: solo el token, sin cookie de sesión.
+  async function post(path, body, token) {
+    const res = await fetch(`${BASE}${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, json: await res.json().catch(() => null) };
+  }
+
+  const crear = (name) => api("/api/settings/waweb-tokens", { method: "POST", body: JSON.stringify({ name }) });
+  const sinLicencia = await crear("Sin licencia");
+  ok("waweb: sin licencia no se crea un token (409)", sinLicencia.res.status === 409 && sinLicencia.json?.error?.code === "no_license", JSON.stringify(sinLicencia.json));
+  ok("waweb: la dueña no administra licencias (404)", (await api("/api/platform/waweb-licenses")).res.status === 404);
+  const dada = await licenciar(1);
+  ok("waweb: la plataforma da una licencia de 1 puesto", dada.res.ok && dada.json?.license?.seats === 1, `status=${dada.res.status} ${JSON.stringify(dada.json)}`);
+
+  const alta = await crear("Chrome E2E");
+  const token = alta.json?.token;
+  ok("waweb: la dueña crea un token", alta.res.status === 201 && Boolean(token), `status=${alta.res.status}`);
+  const lleno = await crear("De más");
+  ok("waweb: con los puestos llenos, crear un token da 409", lleno.res.status === 409 && lleno.json?.error?.code === "no_seats", JSON.stringify(lleno.json));
+  const vista = (await api("/api/settings/waweb-tokens")).json?.license;
+  ok("waweb: Ajustes ve la licencia (1/1, vigente)", vista?.used === 1 && vista?.seats === 1 && vista?.active === true, JSON.stringify(vista));
+
+  const me = () => fetch(`${BASE}/api/waweb/me`, { headers: { authorization: `Bearer ${token}` } });
+  await licenciar(1, new Date(Date.now() - 60_000).toISOString());
+  const vencidas = [
+    (await me()).status,
+    (await post("/api/waweb/reply", {}, token)).status,
+    (await fetch(`${BASE}/api/waweb/files/x`, { headers: { authorization: `Bearer ${token}` } })).status,
+    (await fetch(`${BASE}/api/waweb/campaigns`, { headers: { authorization: `Bearer ${token}` } })).status,
+    (await fetch(`${BASE}/api/waweb/catalog`, { headers: { authorization: `Bearer ${token}` } })).status,
+  ];
+  ok("waweb: con la licencia vencida las rutas de la extensión dan 402", vencidas.every((s) => s === 402), vencidas.join(" "));
+  const db = postgres(process.env.DATABASE_URL, { max: 1, onnotice: () => {} });
+  try {
+    await db`delete from waweb_license where organization_id = ${organizationId}`;
+  } finally {
+    await db.end();
+  }
+  const huerfano = await me();
+  ok("waweb: sin licencia → 402 { error: \"license\" }", huerfano.status === 402 && (await huerfano.json()).error === "license", `status=${huerfano.status}`);
+  await licenciar(1);
+  ok("waweb: con la licencia de vuelta, el token vuelve a valer", (await me()).status === 200);
+
+  await licenciar(2);
+  const segundo = await crear("Segundo puesto");
+  const meSegundo = () => fetch(`${BASE}/api/waweb/me`, { headers: { authorization: `Bearer ${segundo.json?.token}` } });
+  ok("waweb: con 2 puestos los dos tokens valen", segundo.res.status === 201 && (await me()).status === 200 && (await meSegundo()).status === 200, `status=${segundo.res.status}`);
+  await licenciar(1);
+  const [primeroBajo, segundoBajo] = [await me(), await meSegundo()];
+  const sobrante = await segundoBajo.json().catch(() => null);
+  ok(
+    "waweb: al bajar a 1 puesto, el segundo token da 402 y el primero sigue",
+    primeroBajo.status === 200 && segundoBajo.status === 402 && sobrante?.error === "license" && /excede la licencia/.test(sobrante?.message ?? ""),
+    `${primeroBajo.status} ${segundoBajo.status} ${JSON.stringify(sobrante)}`
+  );
+  await api(`/api/settings/waweb-tokens/${segundo.json?.record?.id}`, { method: "DELETE" });
+
+  await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ name: "Leo", greeting: "¡Hola! Soy Leo", escalationMode: "humano" }) });
+
+  const PHONE = `519${String(Date.now()).slice(-8)}`;
+  const HOLA = { dir: "in", text: "Hola, quiero información para 2 personas" };
+  const chat = (messages, chatKey = `chat-${RUN}`) => ({ chatKey, chatTitle: "Viajera Web", phone: PHONE, messages });
+  const reply = (messages, chatKey) => post("/api/waweb/reply", chat(messages, chatKey), token);
+  const antes = await outboxCount();
+
+  const uno = await reply([HOLA]);
+  const r1 = uno.json?.replies?.[0]?.text;
+  ok("waweb: el agente responde el chat (200)", uno.status === 200 && typeof r1 === "string" && r1.length > 0, `status=${uno.status} ${JSON.stringify(uno.json)}`);
+
+  const otra = await reply([HOLA]);
+  ok(
+    "waweb: un reintento devuelve lo mismo, en la misma conversación",
+    otra.status === 200 && JSON.stringify(otra.json) === JSON.stringify(uno.json),
+    JSON.stringify(otra.json)
+  );
+  const espejo = async (id) => ((await api(`/api/conversations/${id}/messages`)).json?.messages ?? []).map((m) => [m.direction, m.text]);
+  const guardados = await espejo(uno.json?.conversationId);
+  ok(
+    "waweb: el reintento no duplicó mensajes en el espejo",
+    guardados.filter(([d]) => d === "in").length === 1 && guardados.length === 1 + uno.json.replies.length,
+    JSON.stringify(guardados)
+  );
+
+  const saliente = await reply([HOLA, { dir: "out", text: "Claro, ya le paso el dato" }]);
+  ok("waweb: si lo último es nuestro, no hay respuesta", saliente.status === 200 && saliente.json?.replies?.length === 0 && saliente.json?.handoff === null, JSON.stringify(saliente.json));
+
+  const SIGUE = "Somos 2 adultos, ¿qué recomiendan?";
+  const sigue = await reply([HOLA, { dir: "out", text: "Claro, ya le paso el dato" }, { dir: "in", text: SIGUE }]);
+  const hilo = await espejo(uno.json?.conversationId);
+  ok(
+    "waweb: el chat sigue tras una respuesta editada y solo entra lo nuevo",
+    sigue.status === 200 && sigue.json?.replies?.length > 0 && sigue.json?.conversationId === uno.json?.conversationId &&
+      hilo.filter(([d]) => d === "in").length === 2 && hilo.filter(([, t]) => t === "Claro, ya le paso el dato").length === 1,
+    `${JSON.stringify(sigue.json)} ${JSON.stringify(hilo)}`
+  );
+
+  ok("waweb: la sugerencia editada ya no está en el espejo", Boolean(r1) && !hilo.some(([, t]) => t === r1), JSON.stringify(hilo));
+
+  const PRIMERA = { dir: "in", text: "Hola, ¿tienen salidas en agosto?" };
+  const SEGUNDA = { dir: "in", text: "¿Siguen ahí? Es para mi familia" };
+  const ignorada = await reply([PRIMERA], `ignorada-${RUN}`);
+  const vieja = ignorada.json?.replies?.[0]?.text;
+  const nueva = await reply([PRIMERA, SEGUNDA], `ignorada-${RUN}`);
+  const limpio = await espejo(nueva.json?.conversationId);
+  ok(
+    "waweb: una sugerencia ignorada se borra cuando el cliente vuelve a escribir",
+    Boolean(vieja) && nueva.json?.conversationId === ignorada.json?.conversationId && nueva.json?.replies?.length > 0 &&
+      !limpio.some(([, t]) => t === vieja) && limpio.filter(([d]) => d === "in").length === 2 &&
+      limpio.length === 2 + nueva.json.replies.length,
+    `${JSON.stringify(vieja)} ${JSON.stringify(limpio)}`
+  );
+
+  const PIDE = { dir: "in", text: "Quiero hablar con un asesor" };
+  const humano = await reply([PIDE], `humano-${RUN}`);
+  ok("waweb: pedir una persona devuelve el traspaso", humano.json?.handoff?.reason === "cliente", JSON.stringify(humano.json));
+  const luego = await reply([PIDE, { dir: "in", text: "Mientras tanto, ¿qué incluye el servicio?" }], `humano-${RUN}`);
+  ok("waweb: tras el traspaso el agente vuelve a responder", luego.json?.replies?.length > 0 && luego.json?.handoff === null, JSON.stringify(luego.json));
+
+  // Con política de cita y AGENDA=on, un chat real recibiría horarios; el espejo, nunca.
+  await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ name: "Leo", greeting: "¡Hola! Soy Leo", escalationMode: "cita" }) });
+  const sinCita = await reply([PIDE], `sin-cita-${RUN}`);
+  ok(
+    "waweb: el espejo no agenda aunque la política sea cita",
+    sinCita.json?.handoff?.reason === "cliente" && !/\d{1,2}:\d{2}/.test(JSON.stringify(sinCita.json?.replies)),
+    JSON.stringify(sinCita.json)
+  );
+  await api("/api/agent/profile", { method: "PUT", body: JSON.stringify({ name: "Leo", greeting: "¡Hola! Soy Leo", escalationMode: "humano" }) });
+
+  const form = new FormData();
+  form.set("file", new Blob([readFileSync(new URL("../tests/fixtures/precios-e2e.pdf", import.meta.url))], { type: "application/pdf" }), "precios.pdf");
+  form.set("title", "Tarifario WA Web");
+  form.set("description", "cuando pidan precios");
+  const up = await fetch(`${BASE}/api/catalog`, { method: "POST", headers: { cookie }, body: form });
+  const itemId = (await up.json().catch(() => null))?.item?.id;
+  const archivo = await reply([{ dir: "in", text: "Me pasa la lista de precios?" }], `archivo-${RUN}`);
+  const file = archivo.json?.files?.[0];
+  ok(
+    "waweb: el archivo del catálogo llega como archivo y no como texto",
+    Boolean(itemId) && file?.id === itemId && file?.url === `/api/waweb/files/${itemId}` && !JSON.stringify(archivo.json?.replies).includes("[archivo:"),
+    JSON.stringify(archivo.json)
+  );
+  const bajar = (id, t) => fetch(`${BASE}/api/waweb/files/${id}`, { headers: t ? { authorization: `Bearer ${t}` } : {} });
+  const pdf = await bajar(itemId, token);
+  const bytes = Buffer.from(await pdf.arrayBuffer());
+  ok(
+    "waweb: el archivo se descarga con el token",
+    pdf.status === 200 && pdf.headers.get("content-type") === "application/pdf" &&
+      (pdf.headers.get("content-disposition") ?? "").startsWith("attachment") && bytes.subarray(0, 4).toString() === "%PDF",
+    `status=${pdf.status}`
+  );
+  const catalogo = (t) => fetch(`${BASE}/api/waweb/catalog`, { headers: t ? { authorization: `Bearer ${t}` } : {} });
+  const lista = await catalogo(token);
+  const items = (await lista.json()).items ?? [];
+  ok(
+    "waweb: el catálogo lista los archivos activos, sin rutas ni texto extraído",
+    lista.status === 200 && items.length === 1 && items[0].id === itemId &&
+      Object.keys(items[0]).sort().join() === "fileName,fileSize,id,kind,title",
+    JSON.stringify(items)
+  );
+  ok("waweb: el catálogo sin token → 401", (await catalogo()).status === 401);
+  await api(`/api/catalog/${itemId}`, { method: "PATCH", body: JSON.stringify({ active: false }) });
+  ok("waweb: un archivo inactivo no se lista", (await (await catalogo(token)).json()).items?.length === 0);
+  await api(`/api/catalog/${itemId}`, { method: "PATCH", body: JSON.stringify({ active: true }) });
+  const ajeno = await bajar("no-existe", token);
+  const anonimo = await bajar(itemId);
+  ok("waweb: archivo inexistente 404 y sin token 401", ajeno.status === 404 && anonimo.status === 401, `${ajeno.status} ${anonimo.status}`);
+
+  ok("waweb: no salió nada a Meta", (await outboxCount()) === antes, `antes=${antes} después=${await outboxCount()}`);
+
+  // El mismo número escribe por Meta: es otra persona para el CRM, no el espejo.
+  const IPN = `PN-E2E-WAWEB-${RUN}`;
+  await api("/api/settings/whatsapp", { method: "PUT", body: JSON.stringify({ wabaId: `WABA-WAWEB-${RUN}`, phoneNumberId: IPN, token: "tok-waweb-e2e" }) });
+  await api("/api/dev/wa-mock/inbound", {
+    method: "POST",
+    body: JSON.stringify({ phoneNumberId: IPN, from: PHONE, name: "Viajera Real", text: "hola", waMessageId: `wamid.e2e.waweb.${RUN}` }),
+  });
+  let convs = [];
+  for (let i = 0; i < 20 && convs.length === 0; i++) {
+    await sleep(500);
+    convs = (await api("/api/conversations")).json?.conversations ?? [];
+  }
+  ok("waweb: el espejo no suplanta al contacto real del mismo número", convs.length === 1 && convs[0].contact.name === "Viajera Real", JSON.stringify(convs.map((c) => c.contact)));
+
+  const sinHeader = await post("/api/waweb/reply", chat([HOLA]));
+  ok("waweb: sin token → 401", sinHeader.status === 401, `status=${sinHeader.status}`);
+  const malo = await post("/api/waweb/reply", { chatKey: "x", chatTitle: "", messages: [] }, token);
+  ok("waweb: body inválido → 422", malo.status === 422, `status=${malo.status}`);
+  let limite = 0;
+  for (let i = 0; i < 31 && limite !== 429; i++) limite = (await post("/api/waweb/reply", {}, token)).status;
+  ok("waweb: más de 30 pedidos por minuto → 429", limite === 429, `status=${limite}`);
+  const baja = await api(`/api/settings/waweb-tokens/${alta.json?.record?.id}`, { method: "DELETE" });
+  const revocado = await reply([HOLA]);
+  ok("waweb: token revocado → 401", baja.res.ok && revocado.status === 401, `status=${revocado.status}`);
+}
+
+async function wawebKnowledgeChecks() {
+  console.log("\n== Conocimiento desde la extensión ==");
+  if ((await api("/api/settings/waweb-tokens")).res.status === 404) {
+    const off = await api("/api/waweb/knowledge");
+    ok("WA_WEB_EXT apagada: /api/waweb/knowledge responde 404", off.res.status === 404, `status=${off.res.status}`);
+    return;
+  }
+  const RUN = Date.now().toString(36);
+  const OWNER = { email: `saber-${RUN}@vocero.test`, password: "password-e2e-123" };
+  const mainCookie = cookie;
+  const created = await api("/api/platform/organizations", {
+    method: "POST",
+    body: JSON.stringify({ name: `Saber E2E ${RUN}`, ownerEmail: OWNER.email, ownerPassword: OWNER.password, ownerName: "Dueña Saber" }),
+  });
+  const organizationId = created.json?.organization?.organizationId;
+  const licencia = await api("/api/platform/waweb-licenses", {
+    method: "PUT",
+    body: JSON.stringify({ organizationId, seats: 2, validUntil: null }),
+  });
+  ok("conocimiento: empresa y licencia propias", created.res.status === 201 && licencia.res.ok, `${created.res.status} ${licencia.res.status}`);
+  cookie = "";
+  const sql = postgres(process.env.DATABASE_URL, { max: 1, onnotice: () => {} });
+  try {
+    const login = await api("/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { "x-forwarded-for": "10.27.0.2" },
+      body: JSON.stringify(OWNER),
+    });
+    ok("conocimiento: su dueña inicia sesión", login.res.ok && cookie !== "", `status=${login.res.status}`);
+    if (!login.res.ok) return;
+    const crear = async (name) => (await api("/api/settings/waweb-tokens", { method: "POST", body: JSON.stringify({ name }) })).json;
+    const duena = await crear("Dueña");
+    const otro = await crear("Vendedor");
+    const ext = async (token, path, init = {}) => {
+      const res = await fetch(`${BASE}${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token}` } });
+      return { status: res.status, json: await res.json().catch(() => null) };
+    };
+    const addUrl = (token, url) =>
+      ext(token, "/api/waweb/knowledge", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url }) });
+    const upload = (token, bytes, type, name) => {
+      const form = new FormData();
+      form.set("file", new Blob([bytes], { type }), name);
+      return ext(token, "/api/waweb/catalog/upload", { method: "POST", body: form });
+    };
+    const PDF = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+    const list = () => ext(duena?.token, "/api/waweb/knowledge");
+
+    const sinToken = await fetch(`${BASE}/api/waweb/knowledge`);
+    ok("conocimiento: sin token → 401", sinToken.status === 401, `status=${sinToken.status}`);
+
+    const subido = await upload(duena?.token, PDF, "application/pdf", "Ruta del sur.pdf");
+    ok("conocimiento: sube un PDF al catálogo (201)", subido.status === 201 && subido.json?.item?.title === "Ruta del sur", JSON.stringify(subido.json));
+    const malo = await upload(duena?.token, "hola", "text/plain", "nota.txt");
+    ok("conocimiento: un tipo no admitido → 415", malo.status === 415, `status=${malo.status}`);
+    const interno = await addUrl(duena?.token, "ftp://archivos.example.com/x");
+    ok("conocimiento: una dirección que no es web → 422", interno.status === 422, JSON.stringify(interno.json));
+
+    const sitio = await addUrl(duena?.token, `${BASE}/api/dev/site-mock`);
+    if (sitio.status === 422) {
+      console.log("  (KNOWLEDGE_ALLOW_PRIVATE_URLS apagado: el sitio de prueba no aplica)");
+    } else {
+      ok("conocimiento: agrega un sitio web (202)", sitio.status === 202, JSON.stringify(sitio.json));
+      let sources = [];
+      for (let i = 0; i < 40; i++) {
+        sources = (await list()).json?.sources ?? [];
+        if (sources.length > 0 && sources.every((s) => s.status === "ready")) break;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      ok("conocimiento: la lista muestra el sitio indexado", sources.some((s) => s.url?.endsWith("/site-mock")) && sources.every((s) => s.status === "ready"), JSON.stringify(sources.map((s) => [s.url, s.status])));
+    }
+    const lista = await list();
+    ok("conocimiento: la lista trae el PDF, sin texto ni rutas internas", lista.status === 200 && lista.json?.items?.some((i) => i.id === subido.json?.item?.id) && !JSON.stringify(lista.json).includes("storagePath"), JSON.stringify(lista.json?.items));
+
+    // El segundo token pasa a ser de un vendedor: su rol no edita el conocimiento.
+    const email = `vende-${RUN}@vocero.test`;
+    const alta = await api("/api/settings/team", { method: "POST", body: JSON.stringify({ name: "Vende", email, password: "password-e2e-123", role: "member" }) });
+    const moved = await sql`update wa_web_token set user_id = (select id from "user" where email = ${email})
+      where organization_id = ${organizationId} and id = ${otro?.record?.id ?? ""}`;
+    const prohibidos = [
+      (await ext(otro?.token, "/api/waweb/knowledge")).status,
+      (await addUrl(otro?.token, "https://example.com")).status,
+      (await upload(otro?.token, PDF, "application/pdf", "no.pdf")).status,
+    ];
+    ok("conocimiento: un usuario sin permiso recibe 403", alta.res.ok && moved.count === 1 && prohibidos.every((s) => s === 403), `${alta.res.status} ${moved.count} ${prohibidos.join(" ")}`);
+    ok("conocimiento: y no quedó nada suyo", !(await list()).json?.items?.some((i) => i.title === "no"));
+  } finally {
+    await sql.end();
+    cookie = mainCookie;
+  }
+}
+
+async function wawebCampaignChecks() {
+  console.log("\n== Campañas de WhatsApp Web ==");
+  if ((await api("/api/waweb-campaigns")).res.status === 404) {
+    const off = await api("/api/waweb/campaigns");
+    ok("WA_WEB_EXT apagada: /api/waweb/campaigns responde 404", off.res.status === 404, `status=${off.res.status}`);
+    console.log("  (WA_WEB_EXT apagada: el resto del bloque se salta)");
+    return;
+  }
+  const OWNER = { email: "campanas-e2e@vocero.test", password: "password-e2e-123" };
+  const mainCookie = cookie;
+  const created = await api("/api/platform/organizations", {
+    method: "POST",
+    body: JSON.stringify({ name: "Campañas E2E", ownerEmail: OWNER.email, ownerPassword: OWNER.password, ownerName: "Dueña Campañas" }),
+  });
+  ok("campañas: la empresa propia del bloque se crea (201)", created.res.status === 201, JSON.stringify(created.json));
+  // Dos puestos: el bloque usa un token por marca.
+  const licencia = await api("/api/platform/waweb-licenses", {
+    method: "PUT",
+    body: JSON.stringify({ organizationId: created.json?.organization?.organizationId, seats: 2, validUntil: null }),
+  });
+  ok("campañas: su licencia se crea", licencia.res.ok, `status=${licencia.res.status}`);
+  cookie = "";
+  // La base del servidor: para vencer arriendos y saltar la pausa entre envíos.
+  const sql = postgres(process.env.DATABASE_URL, { max: 1, onnotice: () => {} });
+  try {
+    // El login se frena a 10 cada 10 minutos por IP y la corrida ya los gastó: este bloque usa la suya.
+    const login = await api("/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { "x-forwarded-for": "10.27.0.1" },
+      body: JSON.stringify(OWNER),
+    });
+    ok("campañas: su dueña inicia sesión", login.res.ok && cookie !== "", `status=${login.res.status}`);
+    if (login.res.ok) await wawebCampaignBlock(sql);
+  } finally {
+    await sql.end();
+    cookie = mainCookie;
+  }
+}
+
+async function wawebCampaignBlock(sql) {
+  const outboxCount = async () =>
+    ((await (await fetch(`${BASE}/api/dev/wa-mock/outbox`)).json()).outbox ?? []).length;
+  const antes = await outboxCount();
+  const post = (path, body) => api(path, { method: "POST", body: JSON.stringify(body) });
+  const patch = (path, body) => api(path, { method: "PATCH", body: JSON.stringify(body) });
+  const upload = async (path, bytes, type, fileName) => {
+    const form = new FormData();
+    form.set("file", new Blob([bytes], { type }), fileName);
+    const res = await fetch(`${BASE}${path}`, { method: "POST", headers: { cookie, origin: BASE }, body: form });
+    return { status: res.status, json: await res.json().catch(() => null) };
+  };
+  // Como la extensión: solo el token, sin cookie de sesión.
+  const ext = async (token, path, body) => {
+    const res = await fetch(`${BASE}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, headers: res.headers, json: await res.clone().json().catch(() => null), res };
+  };
+
+  const alta = await post("/api/settings/waweb-tokens", { name: "Chrome campañas" });
+  const token = alta.json?.token;
+  ok("campañas: la dueña crea un token", alta.res.status === 201 && Boolean(token), `status=${alta.res.status}`);
+
+  const seed = String(Date.now()).slice(-7);
+  const [ANA, BETO, BAJA] = [`5191${seed}`, `5192${seed}`, `5193${seed}`];
+  const csvDe = (filas) => `telefono,nombre\n${filas.map((f) => f.join(",")).join("\n")}\n`;
+  const mapping = encodeURIComponent(JSON.stringify({ phone: "telefono", name: "nombre" }));
+  const BODIES = ["Primer texto para {{nombre}}", "Segundo texto para {{nombre}}"];
+  const campana = async (fields) => {
+    const r = await post("/api/waweb-campaigns", { name: "Campaña E2E", bodies: BODIES, windowStartHour: 0, windowEndHour: 24, timezone: "UTC", ...fields });
+    return { status: r.res.status, id: r.json?.campaign?.id, json: r.json };
+  };
+  const estado = (id, body) => post(`/api/waweb-campaigns/${id}/state`, body);
+  const detalle = async (id) => (await api(`/api/waweb-campaigns/${id}`)).json?.campaign;
+
+  // La baja se prepara antes: el contacto nace de otra lista y pide no recibir más.
+  const previa = await campana({ name: "Lista previa" });
+  await upload(`/api/waweb-campaigns/${previa.id}/csv?commit=1&mapping=${mapping}`, csvDe([[BAJA, "Carla"]]), "text/csv", "previa.csv");
+  const fichaBaja = (await api(`/api/waweb-campaigns/${previa.id}/recipients`)).json?.recipients?.[0]?.contactId;
+  const baja = await post(`/api/contacts/${fichaBaja}/opt-out`, { optedOut: true });
+  ok("campañas: un contacto queda dado de baja", baja.res.ok, `status=${baja.res.status} ${JSON.stringify(baja.json)}`);
+  const borrada = await api(`/api/waweb-campaigns/${previa.id}`, { method: "DELETE" });
+  ok("campañas: un borrador se borra", borrada.res.ok && (await api(`/api/waweb-campaigns/${previa.id}`)).res.status === 404, `status=${borrada.res.status}`);
+
+  const main = await campana({});
+  ok("campañas: se crea en borrador (201)", main.status === 201 && Boolean(main.id), JSON.stringify(main.json));
+  const csv = csvDe([[ANA, "Ana"], [BETO, "Beto"], ["123", "Mal"], [ANA, "Ana otra vez"], [BAJA, "Carla"]]);
+  const vista = await upload(`/api/waweb-campaigns/${main.id}/csv?commit=0`, csv, "text/csv", "lista.csv");
+  ok("campañas: la vista previa del CSV cuenta 5 filas y 1 inválida", vista.json?.preview?.rows === 5 && vista.json.preview.phones?.invalid === 1, JSON.stringify(vista.json));
+  const carga = await upload(`/api/waweb-campaigns/${main.id}/csv?commit=1&mapping=${mapping}`, csv, "text/csv", "lista.csv");
+  const counts = carga.json?.counts;
+  ok(
+    "campañas: CSV → 2 pendientes, 1 inválida, 1 duplicada, 1 baja",
+    counts?.read === 5 && counts.added === 2 && counts.invalid === 1 && counts.duplicated === 1 && counts.optedOut === 1,
+    JSON.stringify(carga.json)
+  );
+  const omitidos = (await api(`/api/waweb-campaigns/${main.id}/recipients?status=omitido`)).json?.recipients ?? [];
+  ok("campañas: el filtro por estado trae los omitidos", omitidos.map((r) => r.reason).sort().join() === "baja,duplicado", JSON.stringify(omitidos));
+
+  const pdfBytes = readFileSync(new URL("../tests/fixtures/precios-e2e.pdf", import.meta.url));
+  const adjunto = await upload(`/api/waweb-campaigns/${main.id}/attachments`, pdfBytes, "application/pdf", "precios.pdf");
+  const aid = adjunto.json?.attachment?.id;
+  ok("campañas: se agrega un PDF, sin exponer su ruta", adjunto.status === 201 && Boolean(aid) && !("storagePath" in adjunto.json.attachment), JSON.stringify(adjunto.json));
+  const sobrante = await upload(`/api/waweb-campaigns/${main.id}/attachments`, pdfBytes, "application/pdf", "otro.pdf");
+  const quitado = await api(`/api/waweb-campaigns/${main.id}/attachments/${sobrante.json?.attachment?.id}`, { method: "DELETE" });
+  const d0 = await detalle(main.id);
+  ok("campañas: se quita un adjunto y el detalle trae los conteos", quitado.res.ok && d0?.attachments.length === 1 && d0.counts.pendiente === 2 && d0.counts.omitido === 2, JSON.stringify(d0));
+
+  const muestra = await post(`/api/waweb-campaigns/${main.id}/preview`, {});
+  ok("campañas: la vista previa arma 3 textos", muestra.json?.samples?.length === 3 && muestra.json.samples.every((s) => /texto para/.test(s.text)), JSON.stringify(muestra.json));
+
+  const sinConsentimiento = await estado(main.id, { action: "start" });
+  ok("campañas: start sin consentimiento → 422", sinConsentimiento.res.status === 422 && sinConsentimiento.json?.error?.code === "consent_required", JSON.stringify(sinConsentimiento.json));
+  const inicio = await estado(main.id, { action: "start", consent: true });
+  ok("campañas: start con consentimiento → 200 activa", inicio.res.status === 200 && inicio.json?.campaign?.status === "activa", JSON.stringify(inicio.json));
+  ok("campañas: activa no se borra (409)", (await api(`/api/waweb-campaigns/${main.id}`, { method: "DELETE" })).res.status === 409);
+
+  const lista = await ext(token, "/api/waweb/campaigns");
+  const enLista = lista.json?.campaigns?.find((c) => c.id === main.id);
+  ok("campañas: la extensión la ve con sus conteos", lista.status === 200 && enLista?.counts.pendiente === 2, JSON.stringify(lista.json));
+
+  const next = (id = main.id, t = token) => ext(t, `/api/waweb/campaigns/${id}/next`, {});
+  const report = (body) => ext(token, `/api/waweb/campaigns/${main.id}/report`, body);
+  const uno = await next();
+  ok(
+    "campañas: next entrega el texto armado y el adjunto",
+    uno.json?.ok === true && uno.json.recipient.phone === ANA && /texto para Ana$/.test(uno.json.text) && uno.json.attachments?.[0]?.id === aid,
+    JSON.stringify(uno.json)
+  );
+  const archivo = await ext(token, `/api/waweb/campaign-files/${aid}`);
+  const bajado = Buffer.from(await archivo.res.arrayBuffer());
+  ok("campañas: el adjunto se descarga con el token", archivo.status === 200 && archivo.headers.get("content-type") === "application/pdf" && bajado.equals(pdfBytes), `status=${archivo.status}`);
+  const enviado = await report({ recipientId: uno.json?.recipient?.id, outcome: "enviado" });
+  ok("campañas: report enviado suma el contador", enviado.json?.recipientStatus === "enviado" && (await detalle(main.id))?.sent === 1, JSON.stringify(enviado.json));
+
+  const pronto = await next();
+  ok("campañas: un next inmediato pide esperar", pronto.json?.reason === "espera" && pronto.json.retryAfterMs > 0, JSON.stringify(pronto.json));
+  const saltarPausa = () => sql`update waweb_campaign_recipient set sent_at = now() - interval '1 hour' where id = ${uno.json.recipient.id}`;
+  await saltarPausa();
+  const dos = await next();
+  ok("campañas: el segundo destinatario recibe su propio texto", dos.json?.recipient?.phone === BETO && /texto para Beto$/.test(dos.json.text) && dos.json.text !== uno.json?.text, JSON.stringify(dos.json));
+  const ocupado = await next();
+  ok("campañas: con el arriendo vigente no se entrega dos veces", ocupado.json?.reason === "sin_pendientes", JSON.stringify(ocupado.json));
+  const vencido = await sql`update waweb_campaign_recipient set lease_until = now() - interval '1 minute' where id = ${dos.json?.recipient?.id ?? ""}`;
+  const otraVez = await next();
+  ok("campañas: un arriendo vencido vuelve a la cola", vencido.count === 1 && otraVez.json?.recipient?.id === dos.json?.recipient?.id && otraVez.json?.text === dos.json?.text, JSON.stringify(otraVez.json));
+
+  const pausa = await estado(main.id, { action: "pause" });
+  const enPausa = await next();
+  ok("campañas: en pausa, next responde «pausada»", pausa.res.ok && enPausa.json?.reason === "pausada", JSON.stringify(enPausa.json));
+  const tope = await patch(`/api/waweb-campaigns/${main.id}`, { dailyCap: 1 });
+  const sigue = await estado(main.id, { action: "resume" });
+  const conTope = await next();
+  ok("campañas: con el tope en 1, el segundo envío responde «tope_diario»", tope.res.ok && sigue.res.ok && conTope.json?.reason === "tope_diario", JSON.stringify([tope.json, conTope.json]));
+
+  // Una ventana de una hora que no incluye la hora actual (UTC).
+  const hora = new Date().getUTCHours();
+  const desde = hora < 22 ? hora + 2 : 0;
+  const tarde = await campana({ name: "Fuera de horario", windowStartHour: desde, windowEndHour: desde + 1 });
+  await upload(`/api/waweb-campaigns/${tarde.id}/csv?commit=1&mapping=${mapping}`, csvDe([[`5194${seed}`, "Dora"]]), "text/csv", "tarde.csv");
+  await estado(tarde.id, { action: "start", consent: true });
+  const fuera = await next(tarde.id);
+  ok("campañas: fuera de horario no entrega", fuera.json?.reason === "fuera_de_horario", JSON.stringify(fuera.json));
+
+  const marca = await post("/api/brands", { name: "Otra marca", color: "#0d5bff" });
+  const otro = await post("/api/settings/waweb-tokens", { name: "Chrome otra marca", brandId: marca.json?.brand?.id });
+  const ajeno = otro.json?.token;
+  const [nAjeno, fAjeno, lAjeno] = [await next(main.id, ajeno), await ext(ajeno, `/api/waweb/campaign-files/${aid}`), await ext(ajeno, "/api/waweb/campaigns")];
+  ok(
+    "campañas: el token de otra marca da 404 y no la lista",
+    Boolean(ajeno) && nAjeno.status === 404 && fAjeno.status === 404 && lAjeno.json?.campaigns?.length === 0,
+    `${nAjeno.status} ${fAjeno.status} ${JSON.stringify(lAjeno.json)}`
+  );
+  ok("campañas: sin token → 401", (await ext("nada", "/api/waweb/campaigns")).status === 401);
+
+  const porEtiqueta = await campana({ name: "Por etiqueta" });
+  const tags = await post(`/api/waweb-campaigns/${porEtiqueta.id}/recipients`, { tags: ["campaña:campaña e2e"] });
+  ok("campañas: agregar por etiqueta excluye la baja", tags.res.ok && tags.json?.counts?.added === 2, JSON.stringify(tags.json));
+
+  const cancelada = await estado(main.id, { action: "cancel" });
+  ok("campañas: cancel → cancelada", cancelada.json?.campaign?.status === "cancelada", JSON.stringify(cancelada.json));
+
+  ok("campañas: no salió nada por Meta", (await outboxCount()) === antes, `antes=${antes} después=${await outboxCount()}`);
 }

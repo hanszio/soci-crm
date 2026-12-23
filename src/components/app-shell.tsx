@@ -30,6 +30,7 @@ export function AppShell({
   agenda = false,
   pipeline = false,
   operations = false,
+  campaigns = false,
   children,
 }: {
   branding: Branding;
@@ -43,6 +44,7 @@ export function AppShell({
   /** 023 — Secciones que el rol puede ver. */
   pipeline?: boolean;
   operations?: boolean;
+  campaigns?: boolean;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -84,6 +86,7 @@ export function AppShell({
           agenda={agenda}
           pipeline={pipeline}
           operations={operations}
+          campaigns={campaigns}
           open={navOpen}
           onClose={() => setNavOpen(false)}
         />

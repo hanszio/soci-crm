@@ -237,6 +237,65 @@ export async function recordLeadCreated(input: {
   });
 }
 
+/** Tope de filas por INSERT: Postgres admite 65 535 parámetros por consulta. */
+const CREATED_EVENTS_CHUNK = 1000;
+
+/**
+ * `recordLeadCreated` para una carga masiva: un evento de nacimiento por lead,
+ * todos en la misma etapa, con una sola lectura de la etapa y un INSERT por
+ * lote. De a uno, miles de leads pagan un commit cada uno.
+ */
+export async function recordLeadsCreated(input: {
+  organizationId: string;
+  stageId: string;
+  leads: readonly { id: string; contactId: string }[];
+  occurredAt?: Date;
+  actorUserId?: string | null;
+  source?: StageChangeSource;
+}): Promise<void> {
+  if (input.leads.length === 0) return;
+  const db = getDb();
+  const [stage] = await db
+    .select({
+      id: schema.pipelineStage.id,
+      name: schema.pipelineStage.name,
+      kind: schema.pipelineStage.kind,
+    })
+    .from(schema.pipelineStage)
+    .where(
+      scoped(
+        schema.pipelineStage.organizationId,
+        input.organizationId,
+        eq(schema.pipelineStage.id, input.stageId)
+      )
+    )
+    .limit(1);
+  if (!stage) return;
+
+  const occurredAt = input.occurredAt ?? new Date();
+  for (let i = 0; i < input.leads.length; i += CREATED_EVENTS_CHUNK) {
+    await db.insert(schema.leadStageEvent).values(
+      input.leads.slice(i, i + CREATED_EVENTS_CHUNK).map((lead) => ({
+        id: newId("leadStageEvent"),
+        organizationId: input.organizationId,
+        leadId: lead.id,
+        contactId: lead.contactId,
+        fromStageId: null,
+        fromStageName: null,
+        toStageId: stage.id,
+        toStageName: stage.name,
+        toStageKind: stage.kind,
+        occurredAt,
+        actorUserId: input.actorUserId ?? null,
+        source: input.source ?? "sistema",
+        approximate: false,
+        lossReason: null,
+        lossNote: null,
+      }))
+    );
+  }
+}
+
 /**
  * Reubicación masiva al eliminar una etapa. Un evento por lead: el embudo debe
  * poder explicar por qué 30 tarjetas cambiaron de columna el mismo minuto.

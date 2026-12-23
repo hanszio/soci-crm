@@ -1660,3 +1660,184 @@ export const emailTemplate = pgTable(
   },
   (t) => [uniqueIndex("email_template_brand_key_lang_uq").on(t.brandId, t.key, t.language)]
 );
+
+/**
+ * Conector opcional `WA_WEB_EXT`: token personal con el que la extensión de
+ * WhatsApp Web se autentica ante una marca. Solo se guarda el hash SHA-256;
+ * el valor en claro se muestra una vez y no se puede recuperar.
+ */
+export const waWebToken = pgTable(
+  "wa_web_token",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    /** De quién es. Borrar al usuario borra sus tokens. */
+    userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    lastUsedAt: timestamp("last_used_at"),
+    revokedAt: timestamp("revoked_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("wa_web_token_org_idx").on(t.organizationId)]
+);
+
+/* ============================================================
+ * Campañas de WhatsApp Web (mismo conector opcional `WA_WEB_EXT`). Soci guarda
+ * y decide; la extensión reclama un destinatario, lo envía y reporta.
+ * ============================================================ */
+
+export const WAWEB_CAMPAIGN_STATUSES = ["borrador", "activa", "pausada", "terminada", "cancelada"] as const;
+export type WaWebCampaignStatus = (typeof WAWEB_CAMPAIGN_STATUSES)[number];
+export const WAWEB_RECIPIENT_STATUSES = ["pendiente", "en_curso", "enviado", "fallido", "omitido"] as const;
+export type WaWebRecipientStatus = (typeof WAWEB_RECIPIENT_STATUSES)[number];
+export const WAWEB_RECIPIENT_REASONS = [
+  "baja",
+  "numero_invalido",
+  "bloqueado",
+  "duplicado",
+  "error",
+  "cancelado",
+] as const;
+export type WaWebRecipientReason = (typeof WAWEB_RECIPIENT_REASONS)[number];
+
+export const waWebCampaign = pgTable(
+  "waweb_campaign",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    status: text("status", { enum: WAWEB_CAMPAIGN_STATUSES }).notNull().default("borrador"),
+    greetings: jsonb("greetings").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    /** Puede estar vacío en un borrador; para iniciar hace falta al menos uno. */
+    bodies: jsonb("bodies").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    /** `junto`: saludo + salto + cuerpo en un mensaje · `separado`: dos mensajes. */
+    textMode: text("text_mode", { enum: ["junto", "separado"] }).notNull().default("junto"),
+    captionMode: text("caption_mode", { enum: ["texto_aparte", "comentario_del_primer_adjunto"] })
+      .notNull()
+      .default("texto_aparte"),
+    delayMinSec: integer("delay_min_sec").notNull().default(45),
+    delayMaxSec: integer("delay_max_sec").notNull().default(120),
+    typingSim: boolean("typing_sim").notNull().default(true),
+    /** Envíos en 24 h del token que ejecuta, sumando todas sus campañas. */
+    dailyCap: integer("daily_cap").notNull().default(40),
+    /** Se envía en `[windowStartHour, windowEndHour)` de `timezone`. */
+    windowStartHour: integer("window_start_hour").notNull().default(9),
+    windowEndHour: integer("window_end_hour").notNull().default(20),
+    timezone: text("timezone").notNull().default("America/Lima"),
+    /** Dígitos (`51`) que se anteponen al importar números sin código de país. Nulo = no se completa. */
+    defaultCountryCode: text("default_country_code"),
+    consentAt: timestamp("consent_at"),
+    consentBy: text("consent_by").references(() => user.id, { onDelete: "set null" }),
+    total: integer("total").notNull().default(0),
+    sent: integer("sent").notNull().default(0),
+    failed: integer("failed").notNull().default(0),
+    skipped: integer("skipped").notNull().default(0),
+    /** Fallos seguidos: a los 3 la campaña se pausa sola. Un envío o reanudar lo pone en 0. */
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+    startedAt: timestamp("started_at"),
+    finishedAt: timestamp("finished_at"),
+  },
+  (t) => [
+    index("waweb_campaign_org_brand_idx").on(t.organizationId, t.brandId, t.createdAt),
+    check("waweb_campaign_daily_cap_ck", sql`${t.dailyCap} between 1 and 200`),
+    check("waweb_campaign_delay_ck", sql`${t.delayMinSec} >= 20 and ${t.delayMaxSec} >= ${t.delayMinSec}`),
+  ]
+);
+
+export const waWebCampaignRecipient = pgTable(
+  "waweb_campaign_recipient",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => waWebCampaign.id, { onDelete: "cascade" }),
+    /** En cascada: borrar a la persona (privacidad) borra también su teléfono y su texto de aquí. */
+    contactId: text("contact_id").references(() => contact.id, { onDelete: "cascade" }),
+    /** Solo dígitos, normalizado como la identidad del contacto. */
+    phone: text("phone").notNull(),
+    name: text("name"),
+    /** Columnas del CSV, disponibles en el texto como `{{columna}}`. */
+    vars: jsonb("vars").$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
+    status: text("status", { enum: WAWEB_RECIPIENT_STATUSES }).notNull().default("pendiente"),
+    reason: text("reason", { enum: WAWEB_RECIPIENT_REASONS }),
+    /** Mientras no venza, nadie más puede reclamarlo. */
+    leaseUntil: timestamp("lease_until"),
+    claimedByToken: text("claimed_by_token").references(() => waWebToken.id, { onDelete: "set null" }),
+    /** Saludo, salto de línea y cuerpo ya sorteados. Un nuevo reclamo reutiliza el mismo texto. */
+    renderedText: text("rendered_text"),
+    attempts: integer("attempts").notNull().default(0),
+    sentAt: timestamp("sent_at"),
+    position: integer("position").notNull(),
+  },
+  (t) => [
+    // Un teléfono se envía una sola vez por campaña. Las filas `duplicado` son
+    // solo registro (nacen omitidas), por eso quedan fuera del índice.
+    uniqueIndex("waweb_campaign_recipient_phone_uq")
+      .on(t.campaignId, t.phone)
+      .where(sql`${t.reason} is distinct from 'duplicado'`),
+    index("waweb_campaign_recipient_queue_idx").on(t.campaignId, t.status, t.position),
+    index("waweb_campaign_recipient_contact_idx").on(t.contactId),
+    // Tope diario por token.
+    index("waweb_campaign_recipient_token_sent_idx").on(t.claimedByToken, t.sentAt),
+  ]
+);
+
+export const waWebCampaignAttachment = pgTable(
+  "waweb_campaign_attachment",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => waWebCampaign.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["pdf", "image", "video", "audio", "document"] }).notNull(),
+    mimeType: text("mime_type").notNull(),
+    fileName: text("file_name").notNull(),
+    fileSize: integer("file_size").notNull(),
+    /** Ruta relativa dentro de MEDIA_DIR. */
+    storagePath: text("storage_path").notNull(),
+    position: integer("position").notNull().default(0),
+  },
+  (t) => [index("waweb_campaign_attachment_campaign_idx").on(t.campaignId, t.position)]
+);
+
+/**
+ * Licencia de la extensión de WhatsApp Web, una por empresa: cuántos tokens
+ * activos puede tener y hasta cuándo vale. La da la plataforma.
+ */
+export const waWebLicense = pgTable("waweb_license", {
+  organizationId: text("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  seats: integer("seats").notNull().default(1),
+  /** Nulo: sin vencimiento. */
+  validUntil: timestamp("valid_until"),
+  notes: text("notes"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});

@@ -53,6 +53,12 @@ const prefixes = {
   leadImport: "li",
   leadImportRow: "lir",
   emailTemplate: "etpl",
+  // Extensión de WhatsApp Web
+  waWebToken: "wwt",
+  // Campañas de WhatsApp Web
+  waWebCampaign: "wcp",
+  waWebCampaignRecipient: "wcr",
+  waWebCampaignAttachment: "wca",
 } as const;
 
 export type IdKind = keyof typeof prefixes;

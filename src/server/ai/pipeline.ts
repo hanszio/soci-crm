@@ -46,6 +46,7 @@ import { getAttributionForConversation } from "@/server/attribution/store";
 import { VERIFY_APPLIES, verifyReply } from "@/server/knowledge/verify";
 import { MAX_FICHAS } from "@/server/jev/questions";
 import { agendaEnabled } from "@/server/agenda/flag";
+import { isWaWebMirror } from "@/server/waweb/mirror";
 import { bookSlot, offerSlots } from "@/server/agenda/agent";
 import { getOffers } from "@/server/agenda/offers";
 import { getSettings } from "@/server/agenda/settings";
@@ -132,6 +133,23 @@ async function conversationOrg(conversationId: string): Promise<string | null> {
     .limit(1)
     .catch(() => []);
   return row?.organizationId ?? null;
+}
+
+/**
+ * ¿Este turno puede agendar? En un chat de WhatsApp Web no: su contacto es un
+ * espejo de pruebas y la cita no le llegaría a nadie.
+ */
+export function agendaForTurn(input: { operations: boolean; waIdentity: string | null }): boolean {
+  return agendaEnabled() && !input.operations && !isWaWebMirror(input.waIdentity);
+}
+
+async function contactIdentity(organizationId: string, contactId: string): Promise<string | null> {
+  const [row] = await getDb()
+    .select({ waIdentity: schema.contact.waIdentity })
+    .from(schema.contact)
+    .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
+    .limit(1);
+  return row?.waIdentity ?? null;
 }
 
 /**
@@ -264,7 +282,11 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     return;
   }
 
-  const agenda = agendaEnabled() && !operations;
+  const agenda = agendaForTurn({
+    operations,
+    // Los espejos de WhatsApp Web son siempre `is_test`: un turno real no consulta nada.
+    waIdentity: conversation.isTest ? await contactIdentity(organizationId, conversation.contactId) : null,
+  });
 
   // Patrón de respaldo ANTES del LLM (FR-022). Con la política `cita`, pedir
   // un humano se convierte en ofrecer una llamada agendada: el dueño no vive
