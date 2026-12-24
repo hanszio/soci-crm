@@ -231,6 +231,11 @@ async function callWithFallback(
   }
 }
 
+/** Reemplaza las mitades sueltas de pares sustitutos (emoji cortado) por U+FFFD. */
+export function wellFormed(text: string): string {
+  return text.toWellFormed();
+}
+
 async function callModel(
   spec: ModelSpec,
   messages: ChatMessage[],
@@ -241,11 +246,17 @@ async function callModel(
 ): Promise<string> {
   const started = Date.now();
   const modelLabel = `${spec.provider}/${spec.model}`;
-  // AI SDK prefiere el system aparte del historial.
-  const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n") || undefined;
+  // AI SDK prefiere el system aparte del historial. Un texto recortado puede
+  // partir un emoji y dejar medio par sustituto, que Anthropic rechaza como
+  // JSON inválido: se repara antes de salir.
+  const system =
+    messages
+      .filter((m) => m.role === "system")
+      .map((m) => wellFormed(m.content))
+      .join("\n\n") || undefined;
   const history: ModelMessage[] = messages
     .filter((m) => m.role !== "system")
-    .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }));
+    .map((m) => ({ role: m.role as "user" | "assistant", content: wellFormed(m.content) }));
   try {
     const res = await generateText({
       model: buildLanguageModel(spec),
