@@ -24,5 +24,11 @@ export const POST = withAuth(async (session, _req: Request, ctx: Params) => {
   if (res.ok) return Response.json({ file: res.file });
   if (res.reason === "kept") return apiError(409, "kept", "El file ya lo editó una persona: no se reemplaza");
   if (res.reason === "no_history") return apiError(422, "no_history", "No hay historial suficiente para armar el file");
-  return apiError(502, "ai_error", "La IA no pudo armar el file; intenta de nuevo");
+  return apiError(
+    502,
+    "ai_error",
+    res.detail === "not_configured"
+      ? "No hay un modelo de IA configurado"
+      : "La IA no pudo armar el file; intenta de nuevo"
+  );
 });

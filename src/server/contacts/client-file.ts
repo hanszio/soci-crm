@@ -156,14 +156,30 @@ export function redactSecrets(text: string): string {
 }
 
 /** Lo que devuelve la IA: mismas formas que el file, sin accesos ni notas (los pone una persona). */
+const cut = (max: number) =>
+  z
+    .string()
+    .nullish()
+    .transform((v) => (v?.trim() ? v.trim().slice(0, max) : null));
+// Tolerante: un modelo que omite una clave, se pasa de largo o inventa un estado
+// no tumba la propuesta; se recorta y se normaliza.
 const generatedSchema = z.object({
-  company: z.string().max(160).nullable(),
-  industry: z.string().max(120).nullable(),
-  summary: z.string().max(2000).nullable(),
+  company: cut(160),
+  industry: cut(120),
+  summary: cut(2000),
   works: z
-    .array(z.object({ title: z.string().min(1).max(200), status: z.enum(["en_curso", "terminado", "pausado"]) }))
-    .max(30),
-  pending: z.array(z.string().min(1).max(300)).max(20),
+    .array(
+      z.object({
+        title: z.string().transform((v) => v.trim().slice(0, 200)),
+        status: z.enum(["en_curso", "terminado", "pausado"]).catch("en_curso"),
+      })
+    )
+    .nullish()
+    .transform((v) => (v ?? []).filter((w) => w.title).slice(0, 30)),
+  pending: z
+    .array(z.string())
+    .nullish()
+    .transform((v) => (v ?? []).map((p) => p.trim().slice(0, 300)).filter(Boolean).slice(0, 20)),
 });
 
 const MAX_TRANSCRIPT_CHARS = 60_000;
@@ -213,8 +229,9 @@ export async function generateClientFile(input: {
   lines.reverse();
 
   const { chatJson } = await import("@/lib/ai");
+  // `chatJson` tipa con un esquema de entrada = salida; este transforma, así que se declara la salida.
   const res = await chatJson(
-    generatedSchema,
+    generatedSchema as unknown as z.ZodType<z.output<typeof generatedSchema>>,
     [
       {
         role: "system",
@@ -233,7 +250,12 @@ export async function generateClientFile(input: {
     ],
     { organizationId: input.organizationId, kind: "text", timeoutMs: 120_000 }
   );
-  if (!res.ok) return { ok: false, reason: "ai_error", detail: res.error };
+  if (!res.ok) {
+    // Solo el tipo y el comienzo del motivo: el detalle puede citar el historial.
+    const why = res.error === "invalid_output" ? res.detail.replace(/\(raw=[\s\S]*$/, "").slice(0, 160) : res.detail.slice(0, 160);
+    console.warn(`[file] no pude generar el file de ${input.contactId}: ${res.error} ${why}`);
+    return { ok: false, reason: "ai_error", detail: res.error };
+  }
 
   const clean = (s: string | null) => (s ? redactSecrets(s).trim() || null : null);
   const saved = await saveClientFile({
