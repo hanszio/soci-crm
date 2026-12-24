@@ -15,6 +15,7 @@ export const CONTACT_RELATIONS = [
   "postulante",
   "difusor",
   "bloqueado",
+  "familia",
 ] as const;
 export type ContactRelation = (typeof CONTACT_RELATIONS)[number];
 
@@ -30,6 +31,7 @@ export const RELATION_LABEL: Record<ContactRelation, string> = {
   postulante: "Postulante",
   difusor: "Difusor",
   bloqueado: "Bloqueado",
+  familia: "Familia (privado)",
 };
 
 /** Trato que se le pide al agente según la etiqueta (null = el de siempre). */
@@ -68,6 +70,7 @@ export function decideRelation(
 ): RelationDecision {
   switch (relation) {
     case "bloqueado":
+    case "familia":
       return { kind: "silent" };
     case "conflicto":
     case "amigo":
@@ -83,4 +86,12 @@ export function decideRelation(
     default:
       return { kind: "turn" };
   }
+}
+
+/**
+ * 029 — Chats que el asistente personal (MCP) no lee ni escribe: lo privado
+ * queda fuera de Soci aunque la extensión lo haya visto.
+ */
+export function assistantCanReach(relation: ContactRelation | null | undefined): boolean {
+  return relation !== "familia" && relation !== "bloqueado";
 }

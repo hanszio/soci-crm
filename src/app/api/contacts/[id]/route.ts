@@ -98,6 +98,8 @@ const patchSchema = z.object({
   tags: z.array(z.string().trim().min(1).max(MAX_TAG_LEN)).max(MAX_TAGS).optional(),
   /** 028 — Etiqueta de relación; `null` la quita. */
   relation: z.enum(CONTACT_RELATIONS).nullable().optional(),
+  /** 029 — Envío directo del asistente personal (sin confirmar). */
+  assistantDirect: z.boolean().optional(),
 });
 
 export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
@@ -138,6 +140,7 @@ export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
   }
   if (body.data.tags !== undefined) set.tags = normalizeTags(body.data.tags);
   if (body.data.relation !== undefined) set.relation = body.data.relation;
+  if (body.data.assistantDirect !== undefined) set.assistantDirect = body.data.assistantDirect;
 
   const db = getDb();
   const updated = await db

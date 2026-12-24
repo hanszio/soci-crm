@@ -28,6 +28,7 @@ export function serializeContact(
     // 027 — Etiquetas (filtro en Contactos, Pipeline y Bandeja) y baja de correo.
     tags: c.tags ?? [],
     relation: c.relation ?? null,
+    assistantDirect: c.assistantDirect,
     emailOptedOutAt: c.emailOptedOutAt?.toISOString() ?? null,
   };
 }

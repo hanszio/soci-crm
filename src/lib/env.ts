@@ -64,6 +64,9 @@ const envSchema = z.object({
   // Extension de Chrome para WhatsApp Web. Apagada por defecto: sin ella su
   // superficie responde 404. Ej.: WA_WEB_EXT=on
   WA_WEB_EXT: z.string().optional(),
+  // 029 — Asistente personal por MCP (Hermes, Claude…) sobre los chats de
+  // WhatsApp Web. Requiere WA_WEB_EXT. Apagado: /api/waweb/asistente da 404.
+  ASISTENTE_MCP: z.string().optional(),
   // 016: atribucion de anuncios y reporte a la Conversions API de Meta.
   // Apagada por defecto: sin ella no se captura de que anuncio vino una
   // conversacion, no se le reporta nada a Meta y la superficie da 404.

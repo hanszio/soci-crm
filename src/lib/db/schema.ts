@@ -285,6 +285,11 @@ export const contact = pgTable(
      * Decide el trato del agente y si conversa. Nulo = sin etiqueta.
      */
     relation: text("relation", { enum: CONTACT_RELATIONS }),
+    /**
+     * 029 — El asistente personal (MCP) puede escribirle sin pedir
+     * confirmación. Lo marca una persona; por defecto todo envío se confirma.
+     */
+    assistantDirect: boolean("assistant_direct").notNull().default(false),
     archivedAt: timestamp("archived_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -1935,4 +1940,32 @@ export const clientFile = pgTable(
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
   },
   (t) => [uniqueIndex("client_file_contact_uq").on(t.organizationId, t.contactId)]
+);
+
+/**
+ * 029 — Borrador del asistente personal (MCP) que espera el «sí» de la
+ * persona antes de salir. Vence solo; confirmado pasa a la cola de envío.
+ */
+export const ASSISTANT_DRAFT_STATUSES = ["pendiente", "enviado", "descartado"] as const;
+export const assistantDraft = pgTable(
+  "assistant_draft",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversation.id, { onDelete: "cascade" }),
+    tokenId: text("token_id").references(() => waWebToken.id, { onDelete: "set null" }),
+    text: text("text").notNull(),
+    status: text("status", { enum: ASSISTANT_DRAFT_STATUSES }).notNull().default("pendiente"),
+    messageId: text("message_id").references(() => message.id, { onDelete: "set null" }),
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("assistant_draft_org_idx").on(t.organizationId, t.createdAt)]
 );

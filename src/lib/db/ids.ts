@@ -62,6 +62,8 @@ const prefixes = {
   // 028 — canal WhatsApp Web y file del cliente
   waWebOutbox: "wob",
   clientFile: "cf",
+  // 029 — asistente personal (MCP)
+  assistantDraft: "adr",
 } as const;
 
 export type IdKind = keyof typeof prefixes;

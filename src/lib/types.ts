@@ -197,6 +197,8 @@ export type ContactDto = {
   tags?: string[];
   /** 028 — Etiqueta de relación, o null. */
   relation?: string | null;
+  /** 029 — El asistente personal le escribe sin pedir confirmación. */
+  assistantDirect?: boolean;
   /** 027 — ISO de la baja de correo, o null. */
   emailOptedOutAt?: string | null;
 };

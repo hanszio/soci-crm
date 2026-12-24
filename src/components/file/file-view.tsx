@@ -96,6 +96,8 @@ export function FileView({ contactId }: { contactId: string }) {
               contactId={contactId}
               relation={contact.relation ?? null}
               onSaved={(relation) => setContact((c) => (c ? { ...c, relation } : c))}
+              assistantDirect={contact.assistantDirect ?? false}
+              onAssistantDirectSaved={(assistantDirect) => setContact((c) => (c ? { ...c, assistantDirect } : c))}
             />
             <ClientFilePanel contactId={contactId} />
             <TagEditor
