@@ -485,6 +485,94 @@ async function campaignCases({ ctx, sw, page, panel, sql, organizationId, adminC
     await api(`/api/waweb-campaigns/${id}`, { method: "DELETE" });
   });
 
+  const form = panel.locator("[data-soci-campaign-form]");
+  const formStatus = form.locator("[data-soci-form-status]");
+  const next = () => form.getByRole("button", { name: "Siguiente" }).click();
+  const openWizard = async () => {
+    await openPanel();
+    await panel.locator(".soci-ext-tab", { hasText: "Campañas" }).click();
+    await panel.locator("[data-soci-new-campaign]").click();
+    return until(() => form.isVisible(), 5000);
+  };
+  const byName = async (name) =>
+    ((await api("/api/waweb-campaigns")).json?.campaigns ?? []).find((c) => c.name === name) ?? null;
+
+  await caso("37. Crear la campaña desde la extensión", async () => {
+    const [ana, beto] = [newPhone(), newPhone()];
+    await setNumbers([]);
+    ok("abre el asistente", await openWizard());
+    await form.locator('input[name="campaignName"]').fill("Desde la extensión");
+    // Beto sin código de país: el 51 lo completa.
+    const csv = `telefono,nombre,tour\n${ana},Ana Pérez,Machu Picchu\n${beto.slice(2)},Beto Ruiz,Maras\n`;
+    await form.locator('input[name="campaignCsv"]').setInputFiles({ name: "lista.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+    ok("lee el CSV", await until(() => form.getByText("2 filas").isVisible(), 20_000), await form.innerText());
+    ok("sugiere la columna del teléfono", (await form.locator("select").first().inputValue()) === "telefono");
+    ok("avisa que completa el código de país", await form.getByText("A 1 números se les agregará el código +51").isVisible());
+    await next();
+    ok("carga la lista", await until(() => form.getByRole("textbox", { name: "Saludos" }).isVisible(), 20_000), await formStatus.textContent());
+    const draft = await byName("Desde la extensión");
+    ok("queda en Soci como borrador con 2 pendientes", draft?.status === "borrador" && draft.total === 2, JSON.stringify(draft));
+
+    await form.getByRole("textbox", { name: "Saludos" }).fill("Hola {{primer_nombre}}");
+    const body = form.getByRole("textbox", { name: "Texto 1" });
+    await body.fill("Te escribo por ");
+    await form.getByRole("button", { name: "{{tour}}" }).click();
+    ok("la variable se pone donde está el cursor", (await body.inputValue()) === "Te escribo por {{tour}}", await body.inputValue());
+    await form.getByRole("button", { name: "Ver ejemplos" }).click();
+    ok("muestra ejemplos con los datos del CSV",
+      await until(() => form.locator(".soci-ext-bubble", { hasText: "Hola Ana" }).filter({ hasText: "Te escribo por Machu Picchu" }).isVisible(), 20_000),
+      await form.innerText());
+    await next();
+
+    await form.locator('input[name="campaignFiles"]').setInputFiles({ name: "foto.png", mimeType: "image/png", buffer: PNG });
+    ok("sube el adjunto", await until(() => form.locator("[data-soci-attachment]", { hasText: "foto.png" }).isVisible(), 20_000), await formStatus.textContent());
+    await next();
+
+    const cap = form.locator('select[name="dailyCap"]');
+    await cap.selectOption("60");
+    ok("avisa al pasar de 40 por día", await form.getByText("Más de 40 por día").isVisible());
+    await cap.selectOption("40");
+    ok("el aviso se va con 40", !(await form.getByText("Más de 40 por día").isVisible()));
+    await form.locator('input[name="delayMinSec"]').fill("20");
+    await form.locator('input[name="delayMaxSec"]').fill("20");
+    await form.locator('select[name="windowStartHour"]').selectOption("0");
+    await form.locator('select[name="windowEndHour"]').selectOption("24");
+    await form.getByRole("button", { name: "Iniciar campaña" }).click();
+    ok("sin consentimiento no arranca", await until(async () => /consentimiento/.test((await formStatus.textContent()) ?? "")));
+    await form.locator('input[name="consent"]').check();
+    await form.getByRole("button", { name: "Iniciar campaña" }).click();
+    const risk = panel.getByRole("alertdialog", { name: "Aviso de riesgo" });
+    if (await until(() => risk.isVisible(), 3000)) await risk.getByRole("button", { name: "Entiendo, activar" }).click();
+    ok("arranca y termina sola", await statusHas("Terminada", 120_000), await statusLine.textContent());
+    const done = await sends([ana, beto]);
+    ok("a cada uno, su texto y su adjunto",
+      [ana, beto].every((p) => done.filter((s) => s.phone === p && s.file?.name === "foto.png").length === 1 && done.filter((s) => s.phone === p && !s.file).length === 1),
+      JSON.stringify(done));
+    const texts = done.filter((s) => !s.file).map((s) => s.text.replace(/\s+/g, " ").trim()).sort();
+    ok("el texto lleva saludo y variables", texts[0] === "Hola Ana Te escribo por Machu Picchu" && texts[1] === "Hola Beto Te escribo por Maras", JSON.stringify(texts));
+    const final = await detail(draft.id);
+    ok("Soci: 2 enviados, terminada", final?.sent === 2 && final.status === "terminada", JSON.stringify(final));
+  });
+  if (await banner.isVisible()) await pause().catch(() => {});
+  await idle();
+
+  await caso("38. Borrador desde la extensión", async () => {
+    ok("abre el asistente", await openWizard());
+    await form.locator('input[name="campaignName"]').fill("Borrador extensión");
+    await form.locator('input[name="campaignCsv"]').setInputFiles({ name: "b.csv", mimeType: "text/csv", buffer: Buffer.from(`telefono\n${newPhone()}\n`) });
+    await until(() => form.getByText("1 filas").isVisible(), 20_000);
+    await next();
+    await until(() => form.getByRole("textbox", { name: "Saludos" }).isVisible(), 20_000);
+    await form.getByRole("button", { name: "Cancelar" }).click();
+    const card = panel.locator("[data-soci-campaign]", { hasText: "Borrador extensión" });
+    ok("aparece en la lista como borrador", await until(() => card.getByText("Borrador", { exact: true }).isVisible(), 10_000), await panel.innerText());
+    await card.getByRole("button", { name: "Continuar" }).click();
+    ok("Continuar retoma la lista cargada", await until(() => form.getByText("Lista cargada: 1 destinatarios").isVisible(), 10_000), await form.innerText());
+    await form.getByRole("button", { name: "Cancelar" }).click();
+    await card.getByRole("button", { name: "Eliminar" }).click();
+    ok("Eliminar lo borra de Soci", await until(async () => (await byName("Borrador extensión")) === null, 10_000));
+  });
+
   await ctx.unroute(nextUrl);
 }
 

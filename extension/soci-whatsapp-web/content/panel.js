@@ -27,6 +27,7 @@
   /** Partes de Conocimiento: los campos se crean una vez, para no borrar lo escrito al redibujar la lista. */
   let knowledge = {};
   let banner = null;
+  let connection = null;
 
   function h(tag, props = {}, ...children) {
     const el = document.createElement(tag);
@@ -67,6 +68,10 @@
     h("button", { type: "button", class: `soci-ext-btn soci-ext-btn-${variant}`, text, onclick, ...extra });
 
   const note = (text, kind = "muted") => h("p", { class: `soci-ext-note soci-ext-note-${kind}`, text });
+
+  /** Bloque con título: agrupa lo que va junto. */
+  const section = (title, ...children) =>
+    h("section", { class: "soci-ext-section" }, h("h3", { class: "soci-ext-section-title", text: title }), ...children);
 
   function toggleRow(label, checked, onchange) {
     const input = h("input", { type: "checkbox", class: "soci-ext-switch", checked, onchange });
@@ -135,26 +140,42 @@
     return h(
       "div",
       { class: "soci-ext-view" },
-      h("label", { class: "soci-ext-field" }, h("span", { text: "Servidor" }), server),
-      h("label", { class: "soci-ext-field" }, h("span", { text: "Token" }), token),
-      h("div", { class: "soci-ext-actions" }, show,
-        button("Probar conexión", () => handlers.onTest(values()), "secondary")),
-      status,
-      autoDefault.row,
-      h("div", { class: "soci-ext-field" }, h("span", { text: "Demora del automático (segundos)" }),
-        h("div", { class: "soci-ext-range" },
-          h("label", {}, h("span", { text: "Desde" }), delayMin),
-          h("label", {}, h("span", { text: "Hasta" }), delayMax))),
-      button("Guardar", () => handlers.onSave(values()))
+      section("Conexión con Soci",
+        note("Crea el token en Soci → Ajustes → WhatsApp Web y pégalo aquí."),
+        h("label", { class: "soci-ext-field" }, h("span", { class: "soci-ext-label", text: "Servidor" }), server),
+        h("label", { class: "soci-ext-field" }, h("span", { class: "soci-ext-label", text: "Token" }),
+          h("div", { class: "soci-ext-inline" }, token, show)),
+        button("Probar conexión", () => handlers.onTest(values()), "secondary"),
+        status),
+      section("Modo automático",
+        autoDefault.row,
+        h("div", { class: "soci-ext-field" }, h("span", { class: "soci-ext-label", text: "Espera antes de responder (segundos)" }),
+          h("div", { class: "soci-ext-range" },
+            h("label", {}, h("span", { text: "Desde" }), delayMin),
+            h("label", {}, h("span", { text: "Hasta" }), delayMax)))),
+      button("Guardar", () => handlers.onSave(values()), "primary", { class: "soci-ext-btn soci-ext-btn-primary soci-ext-btn-block" })
     );
   }
 
   function buildCampaigns() {
+    const create = button("+ Nueva campaña", () => handlers.onNewCampaign(), "primary", { "data-soci-new-campaign": "1" });
     campaign = {
       status: h("p", { class: "soci-ext-note", "data-soci-campaign-status": "1" }),
+      head: h("div", { class: "soci-ext-row" }, h("h2", { class: "soci-ext-chat", text: "Campañas" }), create),
+      create,
+      form: h("div", { class: "soci-ext-view", "data-soci-campaign-form": "1", hidden: true }),
       list: h("div", { class: "soci-ext-view" }),
     };
-    return h("div", { class: "soci-ext-view" }, campaign.status, campaign.list);
+    return h("div", { class: "soci-ext-view" }, campaign.status, campaign.head, campaign.form, campaign.list);
+  }
+
+  /** El asistente de campaña ocupa el lugar de la lista mientras está abierto. */
+  function showCampaignForm(visible) {
+    if (!campaign.form) return null;
+    campaign.form.hidden = !visible;
+    campaign.list.hidden = visible;
+    campaign.head.hidden = visible;
+    return campaign.form;
   }
 
   function buildKnowledge() {
@@ -269,7 +290,9 @@
       { class: "soci-ext-panel", "data-soci-ext": "1", "aria-label": "Soci", hidden: true },
       h("header", { class: "soci-ext-head" },
         h("span", { class: "soci-ext-tile" }, mark()),
-        h("strong", { class: "soci-ext-title", text: "Soci" }),
+        h("div", { class: "soci-ext-title-box" },
+          h("strong", { class: "soci-ext-title", text: "Soci" }),
+          (connection = h("span", { class: "soci-ext-conn soci-ext-conn-off", text: "Sin conectar" }))),
         button("✕", () => close(), "ghost", { "aria-label": "Cerrar" })),
       h("nav", { class: "soci-ext-tabs" }, tabs.attend, tabs.campaigns, tabs.knowledge, tabs.settings),
       h("div", { class: "soci-ext-body" }, views.attend, views.campaigns, views.knowledge, views.settings)
@@ -397,10 +420,17 @@
     views.attend.replaceChildren(...nodes);
   }
 
-  const CAMPAIGN_STATUS = { activa: "Activa", pausada: "Pausada en Soci", terminada: "Terminada", cancelada: "Cancelada" };
+  const CAMPAIGN_STATUS = {
+    borrador: ["Borrador", "muted"],
+    activa: ["Activa", "ok"],
+    pausada: ["Pausada", "warn"],
+    terminada: ["Terminada", "ok"],
+    cancelada: ["Cancelada", "muted"],
+  };
 
   function campaignCard(item, view) {
     const running = view.runningId === item.id;
+    const done = item.sent + item.failed + item.skipped;
     const progress = [`${item.sent} de ${item.total} enviados`];
     if (item.failed) progress.push(`${item.failed} fallidos`);
     if (item.skipped) progress.push(`${item.skipped} omitidos`);
@@ -411,19 +441,32 @@
       text: "Ver en Soci",
     });
     link.setAttribute("rel", "noopener noreferrer");
-    const action = running
-      ? button("Pausar", () => handlers.onPauseCampaign(), "secondary", { disabled: view.stopping })
-      : button("Ejecutar", () => handlers.onRunCampaign(item.id), "primary", {
-          disabled: Boolean(view.runningId) || item.status !== "activa",
-        });
+    const busy = Boolean(view.runningId) || view.busy;
+    const actions = [];
+    if (running) actions.push(button("Pausar", () => handlers.onPauseCampaign(), "secondary", { disabled: view.stopping }));
+    else if (item.status === "borrador") {
+      actions.push(button("Eliminar", () => handlers.onDeleteCampaign(item.id), "ghost", { disabled: busy }),
+        button("Continuar", () => handlers.onEditCampaign(item.id), "primary", { disabled: busy }));
+    } else if (item.status === "pausada") {
+      actions.push(button("Reanudar", () => handlers.onResumeCampaign(item.id), "primary", { disabled: busy }));
+    } else {
+      actions.push(button("Ejecutar", () => handlers.onRunCampaign(item.id), "primary", {
+        disabled: Boolean(view.runningId) || item.status !== "activa",
+      }));
+    }
+    const [label, kind] = running ? ["En curso", "ok"] : (CAMPAIGN_STATUS[item.status] ?? [item.status, "muted"]);
+    const bar = h("div", { class: "soci-ext-bar", role: "progressbar", "aria-label": "Avance",
+      "aria-valuemin": "0", "aria-valuemax": String(item.total), "aria-valuenow": String(done) },
+      h("span", { style: `width:${item.total ? Math.round((done / item.total) * 100) : 0}%` }));
     return h("div", { class: "soci-ext-card", "data-soci-campaign": item.id },
       h("div", { class: "soci-ext-row" },
         h("strong", { class: "soci-ext-campaign-name", text: item.name }),
-        h("span", { class: "soci-ext-note", text: running ? "En curso" : (CAMPAIGN_STATUS[item.status] ?? item.status) })),
-      note(progress.join(" · ")),
-      note(`Hasta ${item.dailyCap} por día, de ${item.windowStartHour}:00 a ${item.windowEndHour}:00`),
+        h("span", { class: `soci-ext-chip soci-ext-chip-${kind}`, text: label })),
+      item.status === "borrador" ? note("Sin iniciar: termina de prepararla") : bar,
+      item.status === "borrador" ? null : note(progress.join(" · ")),
+      note(`Hasta ${item.dailyCap} por día · de ${item.windowStartHour}:00 a ${item.windowEndHour}:00 · pausa ${item.delayMinSec}–${item.delayMaxSec} s`),
       item.dailyCap > SAFE_DAILY_CAP ? note(CAP_RISK, "warn") : null,
-      h("div", { class: "soci-ext-actions" }, link, action));
+      h("div", { class: "soci-ext-actions" }, item.status === "borrador" ? null : link, ...actions));
   }
 
   /**
@@ -433,6 +476,7 @@
   function renderCampaigns(view) {
     if (!campaign.list) return;
     const nodes = [];
+    if (campaign.create) campaign.create.disabled = !view.hasToken || Boolean(view.runningId);
     if (!view.hasToken) {
       nodes.push(note("Falta conectar la extensión con Soci."),
         button("Ir a Ajustes", () => showTab("settings"), "link"));
@@ -440,7 +484,11 @@
       if (view.error) nodes.push(note(view.error, "error"));
       if (view.campaigns.length > 0) nodes.push(...view.campaigns.map((item) => campaignCard(item, view)));
       else if (view.loading) nodes.push(note("Cargando campañas…"));
-      else if (!view.error) nodes.push(note("No hay campañas activas. Créalas e inícialas en Soci."));
+      else if (!view.error) {
+        nodes.push(h("div", { class: "soci-ext-empty" },
+          h("strong", { text: "Aún no hay campañas" }),
+          note("Sube tu lista en CSV, escribe los textos con variantes y Soci los envía de a uno con pausas.")));
+      }
     }
     if (view.log.length > 0) {
       nodes.push(h("h2", { class: "soci-ext-chat", text: "Registro" }),
@@ -460,6 +508,14 @@
     if (!banner) return;
     banner.el.hidden = !running;
     banner.detail.textContent = status?.text ?? "";
+  }
+
+  /** `state`: `{ text, kind: "ok" | "off" | "error" }`. */
+  function setConnection(state) {
+    if (!connection) return;
+    connection.textContent = state.text;
+    connection.className = `soci-ext-conn soci-ext-conn-${state.kind}`;
+    connection.title = state.text;
   }
 
   function setSettings(values) {
@@ -508,6 +564,9 @@
     renderAttend,
     renderCampaigns,
     setCampaignStatus,
+    showCampaignForm,
+    setConnection,
+    ui: Object.freeze({ h, button, note, section, toggleRow, sizeOf }),
     renderKnowledge,
     clearKnowledgeInput,
     isKnowledgeOpen,

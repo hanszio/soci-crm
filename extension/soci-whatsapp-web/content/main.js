@@ -3,6 +3,7 @@
   const dom = globalThis.SociDom;
   const panel = globalThis.SociPanel;
   const campaign = globalThis.SociCampaign;
+  const campaignForm = globalThis.SociCampaignForm;
   const sel = globalThis.SOCI_SEL;
 
   const THROTTLE_MS = 500;
@@ -521,11 +522,25 @@
     panel.setStatus("Ajustes guardados", "ok");
   }
 
+  /** Pregunta a Soci a qué marca apunta el token y lo muestra en la cabecera. */
+  async function checkConnection() {
+    if (!settings.token) {
+      panel.setConnection({ text: "Sin conectar", kind: "off" });
+      return null;
+    }
+    const response = await ask({ type: "me" });
+    panel.setConnection(response.ok
+      ? { text: response.data.brand.name, kind: "ok" }
+      : { text: response.status === 402 ? "Sin licencia" : "Sin conexión", kind: "error" });
+    return response;
+  }
+
   async function onTest(values) {
     await save(values);
     panel.setStatus("Probando…");
-    const response = await ask({ type: "me" });
-    if (response.ok) {
+    const response = await checkConnection();
+    if (!response) panel.setStatus("Falta el token", "error");
+    else if (response.ok) {
       panel.setStatus(`Conectado a ${response.data.brand.name} (${response.data.organization.name})`, "ok");
     } else {
       panel.setStatus(response.error, "error");
@@ -597,6 +612,10 @@
     onCampaigns: () => campaign.refresh(),
     onRunCampaign: (id) => campaign.run(id),
     onPauseCampaign: () => campaign.pause(),
+    onNewCampaign: () => campaignForm.open(),
+    onEditCampaign: (id) => campaignForm.open(id),
+    onResumeCampaign: (id) => campaign.resumeInSoci(id),
+    onDeleteCampaign: (id) => campaign.removeDraft(id),
     onKnowledge: () => {
       knowledge.message = null;
       refreshKnowledge();
@@ -604,6 +623,19 @@
     onAddSite,
     onUpload,
   };
+
+  campaignForm.init({
+    ask,
+    onClose: async (message) => {
+      await campaign.refresh();
+      if (message) campaign.say(message, "ok");
+    },
+    onStarted: async (id) => {
+      await campaign.refresh();
+      campaign.say("Campaña iniciada en Soci: empieza a enviar", "ok");
+      await campaign.run(id);
+    },
+  });
 
   campaign.init({
     ask,
@@ -623,6 +655,7 @@
     render();
     renderKnowledge();
     tick();
+    checkConnection();
     new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== "local") return;

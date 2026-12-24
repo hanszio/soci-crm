@@ -204,11 +204,34 @@ verificación del negocio y los límites de 250, 1.000 y 10.000 conversaciones s
 de la API de Meta y no aplican aquí. Escribir primero a muchas personas puede
 terminar en el bloqueo del número.
 
+### Crear una campaña desde la extensión
+
+**+ Nueva campaña**, en la pestaña **Campañas**, abre un asistente de cuatro
+pasos que guarda todo en Soci como borrador a medida que se avanza. Hace falta
+que el dueño del token tenga `brands.manage` (403 si no); la campaña queda en la
+marca del token.
+
+1. **Contactos**: nombre, archivo CSV (hasta 5 MB y 5000 filas), columna del
+   teléfono y del nombre, y código de país para los números locales. Muestra
+   cuántas filas no sirven o se completan. Al pasar de paso se carga la lista.
+2. **Mensaje**: saludos (uno por línea), hasta 5 versiones del texto con
+   spintax, botones para poner variables (las fijas y las columnas del CSV) y
+   **Ver ejemplos**.
+3. **Adjuntos**: PDF, imagen, video o audio, y si el texto va como comentario
+   del primer adjunto.
+4. **Envío**: pausa entre personas (mínimo 20 s), tope por día (aviso por encima
+   de 40), horario, simulación de escritura, saludo aparte y la casilla de
+   consentimiento. **Iniciar campaña** la activa y empieza a enviar enseguida;
+   **Guardar borrador** la deja para después.
+
+Un borrador aparece en la lista con **Continuar** y **Eliminar**; una campaña
+pausada en Soci, con **Reanudar**.
+
 ### Ejecutar (en la extensión)
 
-La pestaña **Campañas** lista las campañas activas y pausadas de la marca del
-token. **Ejecutar** envía una campaña activa; la primera vez pide aceptar el
-aviso de riesgo.
+La pestaña **Campañas** lista los borradores y las campañas activas y pausadas
+de la marca del token. **Ejecutar** envía una campaña activa; la primera vez
+pide aceptar el aviso de riesgo.
 
 - La pestaña de WhatsApp Web tiene que quedar abierta. Si se recarga, la campaña
   se reanuda sola.
@@ -282,7 +305,13 @@ además 120 pedidos por minuto por token, sumados (429).
 | `POST /api/waweb/catalog/upload` † | 201 `{ item }` | 403 sin `catalog.manage` · 413 · 415 · 422 |
 | `GET /api/waweb/knowledge` † | 200 `{ sources, items }` | 403 sin `knowledge.manage` |
 | `POST /api/waweb/knowledge` † | 202 `{ source }` | 403 · 422 |
-| `GET /api/waweb/campaigns` † | 200 `{ campaigns }`, activas y pausadas | |
+| `GET /api/waweb/campaigns` † | 200 `{ campaigns }`: borradores, activas y pausadas | |
+| `POST /api/waweb/campaigns` † | 201 `{ campaign }` en borrador | 403 sin `brands.manage` · 422 |
+| `GET · PATCH · DELETE /api/waweb/campaigns/[id]` † | igual que `/api/waweb-campaigns/[id]` | 403 · 404 · 409 · 422 |
+| `POST /api/waweb/campaigns/[id]/csv` † | vista previa o alta (`commit=1&mapping=`) | 403 · 404 · 422 |
+| `POST /api/waweb/campaigns/[id]/attachments` · `DELETE …/[aid]` † | 201 `{ attachment }` · 200 | 403 · 404 · 413 · 415 |
+| `POST /api/waweb/campaigns/[id]/state` † | `start` (con `consent`), `pause`, `resume`, `cancel` | 403 · 404 · 409 · 422 |
+| `POST /api/waweb/campaigns/[id]/preview` † | 200 `{ samples }` | 403 · 404 · 422 |
 | `POST /api/waweb/campaigns/[id]/next` † | 200 con el destinatario y sus textos, o `{ ok: false, reason }` | 404 |
 | `POST /api/waweb/campaigns/[id]/report` † | 200 `{ ok, ... }` | 404 · 422 |
 | `GET /api/waweb/campaign-files/[aid]` † | 200 adjunto de la campaña | 404 |

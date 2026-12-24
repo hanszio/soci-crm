@@ -120,7 +120,7 @@ async function file(id, folder) {
 }
 
 /** El archivo llega en base64 desde la pestaña: los mensajes de Chrome no llevan binarios. */
-function catalogUpload({ fileName, mimeType, base64 }) {
+function upload(path, { fileName, mimeType, base64 }) {
   let bytes;
   try {
     bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
@@ -128,8 +128,57 @@ function catalogUpload({ fileName, mimeType, base64 }) {
     return Promise.resolve(fail(0, "Archivo no válido"));
   }
   const form = new FormData();
-  form.set("file", new Blob([bytes], { type: mimeType }), fileName);
-  return json("/api/waweb/catalog/upload", { method: "POST", body: form }, true);
+  form.set("file", new Blob([bytes], { type: mimeType || "application/octet-stream" }), fileName);
+  return json(path, { method: "POST", body: form }, true);
+}
+
+const CAMPAIGN_ACTIONS = ["state", "preview"];
+
+/** Crear y editar campañas: siempre con el motivo que da Soci. */
+async function campaignEdit(message) {
+  const { id } = message;
+  if (message.type !== "campaignCreate" && !validId(id)) return fail(0, "Campaña no válida");
+  const base = `/api/waweb/campaigns${id ? `/${id}` : ""}`;
+  const send = (path, method, body) =>
+    json(path, {
+      method,
+      ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    }, true);
+  let result;
+  switch (message.type) {
+    case "campaignCreate":
+      return send(base, "POST", message.fields ?? {});
+    case "campaignGet":
+      result = await send(base, "GET");
+      break;
+    case "campaignUpdate":
+      result = await send(base, "PATCH", message.fields ?? {});
+      break;
+    case "campaignDelete":
+      result = await send(base, "DELETE");
+      break;
+    case "campaignAction":
+      if (!CAMPAIGN_ACTIONS.includes(message.action)) return fail(0, "Pedido desconocido");
+      result = await send(`${base}/${message.action}`, "POST", message.body ?? {});
+      break;
+    case "campaignCsv": {
+      const query = new URLSearchParams();
+      if (message.commit) query.set("commit", "1");
+      if (message.mapping) query.set("mapping", JSON.stringify(message.mapping));
+      result = await upload(`${base}/csv?${query}`, message);
+      break;
+    }
+    case "campaignAttach":
+      result = await upload(`${base}/attachments`, message);
+      break;
+    case "campaignDetach":
+      if (!validId(message.attachmentId)) return fail(0, "Adjunto no válido");
+      result = await send(`${base}/attachments/${message.attachmentId}`, "DELETE");
+      break;
+    default:
+      return fail(0, "Pedido desconocido");
+  }
+  return result.status === 404 && !result.ok ? fail(404, "La campaña ya no existe en Soci") : result;
 }
 
 function handle(message) {
@@ -155,7 +204,7 @@ function handle(message) {
         body: JSON.stringify({ url: message.url }),
       }, true);
     case "catalogUpload":
-      return catalogUpload(message);
+      return upload("/api/waweb/catalog/upload", message);
     case "campaigns":
       return json("/api/waweb/campaigns");
     case "campaignNext":
@@ -164,6 +213,15 @@ function handle(message) {
       return campaignPost(message.id, "report", message.payload);
     case "campaignFile":
       return file(message.id, "campaign-files");
+    case "campaignCreate":
+    case "campaignGet":
+    case "campaignUpdate":
+    case "campaignDelete":
+    case "campaignAction":
+    case "campaignCsv":
+    case "campaignAttach":
+    case "campaignDetach":
+      return campaignEdit(message);
     // Chrome frena los relojes de una pestaña oculta hasta uno por minuto; aquí no.
     case "wait":
       return new Promise((resolve) => {

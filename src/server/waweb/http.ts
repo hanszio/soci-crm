@@ -119,3 +119,24 @@ export function extensionRoute<Args extends unknown[]>(
     }
   };
 }
+
+/**
+ * Ruta de la extensión que crea o edita campañas: además del token, su dueño
+ * debe poder administrarlas en Soci (`brands.manage`, como `/campaigns`).
+ */
+export function extensionCampaignRoute<Args extends unknown[]>(
+  handler: (auth: WaWebAuth, req: Request, ...args: Args) => Promise<Response>
+): (req: Request, ...args: Args) => Promise<Response> {
+  return extensionRoute(async (auth, req, ...args: Args) => {
+    const denied = await forbidTokenUnless(auth, "brands.manage", "Solo el dueño o un admin crean campañas");
+    if (denied) return denied;
+    return handler(auth, req, ...args);
+  });
+}
+
+/** La campaña de la marca del token, o `CampaignError("not_found")`. */
+export async function tokenCampaign(auth: WaWebAuth, id: string): Promise<CampaignDetail> {
+  const campaign = await getCampaign(auth.organizationId, [auth.brandId], id);
+  if (!campaign) throw new CampaignError("not_found", "La campaña no existe");
+  return campaign;
+}

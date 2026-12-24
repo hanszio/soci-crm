@@ -421,10 +421,28 @@
     if (stored.runningCampaignId && getSettings().riskAccepted) await execute(stored.runningCampaignId, true);
   }
 
+  /** Reanuda en Soci una campaña pausada (desde allí o por 3 fallos seguidos). */
+  async function resumeInSoci(id) {
+    const response = await ask({ type: "campaignAction", id, action: "state", body: { action: "resume" } });
+    if (!response.ok) return setStatus(response.error, "error");
+    setStatus("Campaña reanudada: pulsa Ejecutar para enviar", "ok");
+    await refresh();
+  }
+
+  /** Borra un borrador (Soci solo deja borrar los que no empezaron). */
+  async function removeDraft(id) {
+    const response = await ask({ type: "campaignDelete", id });
+    if (!response.ok) return setStatus(response.error, "error");
+    setStatus("Borrador eliminado", "ok");
+    await refresh();
+  }
+
   /** `deps`: `{ ask, acceptRisk, getSettings, onChange }`. */
   function init(deps) {
     ({ ask, acceptRisk, getSettings, onChange } = deps);
   }
 
-  globalThis.SociCampaign = Object.freeze({ init, refresh, run, pause, resume, isRunning, render });
+  globalThis.SociCampaign = Object.freeze({
+    init, refresh, run, pause, resume, isRunning, render, resumeInSoci, removeDraft, say: setStatus,
+  });
 })();
