@@ -4,6 +4,7 @@ import { forbidUnless, parseBody, withAuth } from "@/lib/api";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
 import { normalizeMx } from "@/lib/meta/client";
+import { CONTACT_RELATIONS } from "@/lib/relations";
 import { getBrand, getDefaultBrand } from "@/server/brands";
 import { importHistoryThread, type HistoryImportMessage } from "@/server/inbox/ingest";
 
@@ -33,6 +34,8 @@ const threadSchema = z.object({
   notes: z.string().trim().max(2000).optional(),
   /** false = el agente no contesta en esta conversación (familia, proveedores…). */
   aiEnabled: z.boolean().optional(),
+  /** 028 — Etiqueta de relación aprobada; solo se pone si el contacto no tiene una. */
+  relation: z.enum(CONTACT_RELATIONS).optional(),
   messages: z.array(messageSchema).max(20000),
 });
 
@@ -81,10 +84,11 @@ export const POST = withAuth(async (session, req: Request) => {
       // El nombre y la nota de la importación ganan solo si nadie los cambió:
       // el nombre de respaldo es el teléfono y la nota vacía.
       const [contact] = await db
-        .select({ name: schema.contact.name, notes: schema.contact.notes })
+        .select({ name: schema.contact.name, notes: schema.contact.notes, relation: schema.contact.relation })
         .from(schema.contact)
         .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, conv.contactId)));
-      const patch: { name?: string; notes?: string; updatedAt: Date } = { updatedAt: new Date() };
+      const patch: { name?: string; notes?: string; relation?: (typeof CONTACT_RELATIONS)[number]; updatedAt: Date } = { updatedAt: new Date() };
+      if (contact && !contact.relation && t.relation) patch.relation = t.relation;
       if (contact && (!contact.name || contact.name.replace(/\D/g, "") === phone)) patch.name = t.name;
       if (contact && !contact.notes && t.notes) patch.notes = t.notes;
       await db

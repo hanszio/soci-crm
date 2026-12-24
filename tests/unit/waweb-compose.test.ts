@@ -136,4 +136,11 @@ describe("validateTemplate", () => {
     expect(validateTemplate("{{ciudad}}")).toEqual([]);
     expect(validateTemplate("{x|{{ciudad}}}", ["pais"])).toEqual(["Variable desconocida: {{ciudad}}"]);
   });
+
+  it("avisa de una variable escrita con una sola llave", () => {
+    expect(validateTemplate("Hola {nombre} 👋")).toEqual(["¿Quisiste decir {{nombre}}? Las variables van con doble llave"]);
+    expect(validateTemplate("Desde {Ciudad}", ["ciudad"])).toEqual(["¿Quisiste decir {{Ciudad}}? Las variables van con doble llave"]);
+    expect(validateTemplate("{nombre|amigo}")).toEqual([]);
+    expect(validateTemplate("{hola}")).toEqual([]);
+  });
 });

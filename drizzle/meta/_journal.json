@@ -239,6 +239,13 @@
       "when": 1797984842913,
       "tag": "0033_waweb_license",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798091048945,
+      "tag": "0034_waweb_canal",
+      "breakpoints": true
     }
   ]
 }

@@ -18,6 +18,7 @@ import { getBrand, getDefaultBrand } from "@/server/brands";
 import { assertTemplateAllowed, callGraphSend, SendError } from "@/server/inbox/send";
 import { serializeMessage } from "@/server/inbox/ingest";
 import type { WebhookValue } from "@/server/inbox/webhook";
+import { brandTransport } from "@/server/waweb/transport";
 
 /** Errores tipados del servicio de plantillas → HTTP en la capa de API. */
 export class TemplateError extends Error {
@@ -394,6 +395,10 @@ export async function sendTemplate(input: {
   // y la plantilla tiene que ser de esa misma marca (su cuenta de Meta).
   const brandId = row.conversation.brandId;
   if (!brandId) throw new TemplateError("not_connected", "Sin número conectado");
+  // 028: por WhatsApp Web no hay plantillas de Meta (ni ventana que las exija).
+  if ((await brandTransport(input.organizationId, brandId)) === "web") {
+    throw new TemplateError("invalid", "Esta marca atiende por WhatsApp Web: escribe el mensaje directamente");
+  }
   const templateBrandId =
     template.brandId ?? (await getDefaultBrand(input.organizationId)).id;
   if (templateBrandId !== brandId) {

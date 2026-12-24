@@ -18,6 +18,8 @@ export type BrandDto = BrandRefDto & {
   timezone: string;
   businessHours: Record<string, { start: string; end: string }[]> | null;
   isDefault: boolean;
+  /** 028: por dónde atiende el WhatsApp de la marca. */
+  whatsappTransport?: "api" | "web";
 };
 
 const SELECTED_KEY = "soci.brand";

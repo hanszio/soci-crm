@@ -19,6 +19,7 @@ export function publicBrand(b: Brand) {
     businessHours: b.businessHours,
     position: b.position,
     isDefault: b.isDefault,
+    whatsappTransport: b.whatsappTransport,
     archivedAt: b.archivedAt?.toISOString() ?? null,
   };
 }

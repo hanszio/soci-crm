@@ -20,6 +20,7 @@ import { upsertFicha } from "@/server/bot/ficha";
 import { travellerPatchSchema } from "@/lib/traveller";
 import { updateTraveller } from "@/server/traveller";
 import { MAX_TAG_LEN, MAX_TAGS, normalizeTags } from "@/lib/tags";
+import { CONTACT_RELATIONS } from "@/lib/relations";
 
 export const dynamic = "force-dynamic";
 
@@ -95,6 +96,8 @@ const patchSchema = z.object({
   traveller: travellerPatchSchema.optional(),
   /** 027 — Reemplaza las etiquetas (se guardan en minúsculas, sin repetir). */
   tags: z.array(z.string().trim().min(1).max(MAX_TAG_LEN)).max(MAX_TAGS).optional(),
+  /** 028 — Etiqueta de relación; `null` la quita. */
+  relation: z.enum(CONTACT_RELATIONS).nullable().optional(),
 });
 
 export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
@@ -134,6 +137,7 @@ export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
     set.archivedAt = body.data.archived ? new Date() : null;
   }
   if (body.data.tags !== undefined) set.tags = normalizeTags(body.data.tags);
+  if (body.data.relation !== undefined) set.relation = body.data.relation;
 
   const db = getDb();
   const updated = await db

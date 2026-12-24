@@ -205,11 +205,11 @@ export async function createBrand(
 export async function updateBrand(
   organizationId: string,
   brandId: string,
-  patch: Partial<BrandFields> & { position?: number }
+  patch: Partial<BrandFields> & { position?: number; whatsappTransport?: "api" | "web" }
 ): Promise<Brand> {
   const current = await getBrand(organizationId, brandId);
   // Campo a campo: lo que venga de más (isDefault, organizationId) se ignora.
-  const { name, color, logo, address, timezone, businessHours, position } =
+  const { name, color, logo, address, timezone, businessHours, position, whatsappTransport } =
     patch;
   let slug: string | undefined;
   if (patch.slug?.trim()) {
@@ -232,6 +232,7 @@ export async function updateBrand(
       timezone,
       businessHours,
       position,
+      whatsappTransport,
       updatedAt: new Date(),
     })
     .where(

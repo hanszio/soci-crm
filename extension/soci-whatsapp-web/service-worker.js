@@ -1,6 +1,6 @@
 /**
  * Único que habla con Soci. El content script solo dice QUÉ quiere
- * (`me`, `reply`, `file`, `catalog`, `knowledge…`, `campaign…`): la URL y el token salen de `chrome.storage.local`,
+ * (`me`, `reply`, `file`, `catalog`, `knowledge…`, `campaign…`, y el canal: `channelInbox`, `outbox…`): la URL y el token salen de `chrome.storage.local`,
  * así que la página no puede desviar el Bearer a otro sitio.
  */
 const SERVERS = [
@@ -92,9 +92,9 @@ async function campaignPost(id, action, body) {
   return result.status === 404 ? fail(404, "La campaña ya no existe en Soci") : result;
 }
 
-async function file(id, folder) {
+async function file(id, folder, suffix = "") {
   if (!validId(id)) return fail(0, "Archivo no válido");
-  const { response, failure } = await call(`/api/waweb/${folder}/${id}`);
+  const { response, failure } = await call(`/api/waweb/${folder}/${id}${suffix}`);
   if (failure) {
     return failure.status === 404 ? fail(404, "Archivo no encontrado") : failure;
   }
@@ -117,6 +117,32 @@ async function file(id, folder) {
     mimeType,
     dataUrl: `data:${mimeType};base64,${btoa(binary)}`,
   };
+}
+
+/** Canal (028): el puente quiere base64 puro, sin el prefijo `data:`. */
+async function outboxFile(id) {
+  const result = await file(id, "outbox", "/file");
+  if (!result.ok) return result;
+  const { dataUrl, ...rest } = result;
+  return { ...rest, base64: dataUrl.slice(dataUrl.indexOf(",") + 1) };
+}
+
+const postJson = (path, body) =>
+  json(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, true);
+
+/** Lo que llega del puente ya viene validado por el content script; aquí solo se acota. */
+function channelInbox(messages) {
+  if (!Array.isArray(messages) || messages.length === 0 || messages.length > 50) return Promise.resolve(fail(0, "Lote no válido"));
+  return postJson("/api/waweb/inbox", { messages });
+}
+
+function outboxReport(id, body) {
+  if (!validId(id)) return Promise.resolve(fail(0, "Mensaje no válido"));
+  const valid =
+    (body?.status === "sent" && typeof body.waId === "string") ||
+    (body?.status === "failed" && typeof body.reason === "string");
+  if (!valid) return Promise.resolve(fail(0, "Reporte no válido"));
+  return postJson(`/api/waweb/outbox/${id}`, body);
 }
 
 /** El archivo llega en base64 desde la pestaña: los mensajes de Chrome no llevan binarios. */
@@ -222,6 +248,14 @@ function handle(message) {
     case "campaignAttach":
     case "campaignDetach":
       return campaignEdit(message);
+    case "channelInbox":
+      return channelInbox(message.messages);
+    case "outboxClaim":
+      return postJson("/api/waweb/outbox/claim", { max: Math.min(5, Math.max(1, Math.round(Number(message.max)) || 1)) });
+    case "outboxReport":
+      return outboxReport(message.id, message.body);
+    case "outboxFile":
+      return outboxFile(message.id);
     // Chrome frena los relojes de una pestaña oculta hasta uno por minuto; aquí no.
     case "wait":
       return new Promise((resolve) => {

@@ -46,7 +46,7 @@ export function buildConversationSet(
 
 /** 023 — La parte pública de una marca que viaja en los DTO. */
 export function brandRef(b: typeof schema.brand.$inferSelect): BrandRefDto {
-  return { id: b.id, name: b.name, color: b.color, logo: b.logo };
+  return { id: b.id, name: b.name, color: b.color, logo: b.logo, transport: b.whatsappTransport };
 }
 
 /**
@@ -201,6 +201,7 @@ export function serializeConversation(
       optedOutAt: contact.optedOutAt?.toISOString() ?? null,
       nationality: contact.nationality ?? null,
       tags: contact.tags ?? [],
+      relation: contact.relation ?? null,
     },
     stageName,
     spamAt: c.spamAt?.toISOString() ?? null,
@@ -211,8 +212,9 @@ export function serializeConversation(
     lastInboundAt: c.lastInboundAt?.toISOString() ?? null,
     lastMessageAt: c.lastMessageAt?.toISOString() ?? null,
     unreadCount: c.unreadCount,
-    windowOpen: isWindowOpen(c.lastInboundAt),
-    windowRemainingMs: windowRemainingMs(c.lastInboundAt),
+    // 028: por WhatsApp Web no hay ventana de 24 h.
+    windowOpen: brand.transport === "web" || isWindowOpen(c.lastInboundAt),
+    windowRemainingMs: brand.transport === "web" ? 0 : windowRemainingMs(c.lastInboundAt),
     preview,
     agentActivity: getAgentActivity(c.id),
   };

@@ -4,6 +4,7 @@
   const panel = globalThis.SociPanel;
   const campaign = globalThis.SociCampaign;
   const campaignForm = globalThis.SociCampaignForm;
+  const channel = globalThis.SociChannel;
   const sel = globalThis.SOCI_SEL;
 
   const THROTTLE_MS = 500;
@@ -57,7 +58,9 @@
     return result;
   }
 
-  const autoOn = (key) => settings.riskAccepted && (settings.autoByChat[key] ?? settings.autoDefault);
+  /** Con el canal de Soci activo el agente responde en el servidor: aquí no. */
+  const autoOn = (key) =>
+    !channel.active() && settings.riskAccepted && (settings.autoByChat[key] ?? settings.autoDefault);
 
   /** Con una campaña en curso el automático calla: los dos usan la misma caja. */
   const autoActive = (key) => !campaign.isRunning() && autoOn(key);
@@ -69,7 +72,7 @@
 
   function render() {
     const result = chat ? resultFor(chat.key) : resultFor("");
-    panel.renderAttend({ ...result, hasToken: Boolean(settings.token), chat, auto: chat ? autoOn(chat.key) : false, campaignRunning: campaign.isRunning(), sending, staged, catalog });
+    panel.renderAttend({ ...result, hasToken: Boolean(settings.token), chat, auto: chat ? autoOn(chat.key) : false, channel: channel.view(), campaignRunning: campaign.isRunning(), sending, staged, catalog });
   }
 
   function signatureOf(current, index) {
@@ -529,6 +532,8 @@
       return null;
     }
     const response = await ask({ type: "me" });
+    // Solo con `channel: true` la extensión pasa a ser el canal de Soci.
+    if (response.ok || response.status === 401 || response.status === 402) channel.configure(response.ok && response.data?.channel === true);
     panel.setConnection(response.ok
       ? { text: response.data.brand.name, kind: "ok" }
       : { text: response.status === 402 ? "Sin licencia" : "Sin conexión", kind: "error" });
@@ -634,6 +639,15 @@
       await campaign.refresh();
       campaign.say("Campaña iniciada en Soci: empieza a enviar", "ok");
       await campaign.run(id);
+    },
+  });
+
+  channel.init({
+    ask,
+    getSettings: () => settings,
+    onChange: () => {
+      if (channel.active()) cancelPending();
+      render();
     },
   });
 

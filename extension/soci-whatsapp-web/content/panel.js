@@ -378,8 +378,21 @@
         button("Cancelar", () => handlers.onCancelStaged(), "secondary", { disabled: busy }),
         button("Enviar", () => handlers.onSendStaged(), "primary", { disabled: busy })));
 
+  /** La línea del canal de Soci (028); `null` con el canal apagado. */
+  function channelLine(channel) {
+    if (!channel?.on) return null;
+    const [text, kind] = channel.ready === true
+      ? [`Canal de Soci activo · ${channel.sent} enviados`, "ok"]
+      : channel.ready === false
+        ? ["Modo pantalla: WhatsApp cambió, solo el chat abierto", "warn"]
+        : ["Conectando con WhatsApp…", "muted"];
+    return h("div", { class: "soci-ext-view", "data-soci-channel": channel.ready === true ? "on" : channel.ready === false ? "screen" : "wait" },
+      note(text, kind),
+      channel.error ? note(channel.error, "error") : null);
+  }
+
   /**
-   * @param view `{ hasToken, chat: {title,isGroup,blocked}|null, auto,
+   * @param view `{ hasToken, chat: {title,isGroup,blocked}|null, auto, channel,
    *   loading, replies, files, handoff, message: {text,kind}|null, sending,
    *   staged: {title}|null, catalog: {open,loading,error,items,query} }`
    */
@@ -391,13 +404,17 @@
       nodes.push(note("Falta conectar la extensión con Soci."),
         button("Ir a Ajustes", () => showTab("settings"), "link"));
     } else if (!chat) {
+      nodes.push(channelLine(view.channel));
       nodes.push(note("Abre un chat para empezar"));
     } else {
+      nodes.push(channelLine(view.channel));
       nodes.push(h("h2", { class: "soci-ext-chat", text: chat.title }));
       if (chat.isGroup) {
         nodes.push(note("Soci no atiende grupos"));
       } else {
-        nodes.push(toggleRow("Automático en este chat", view.auto, (e) => handlers.onAuto(e.target.checked)).row);
+        // Con el canal activo, el automático lo maneja Soci (fase D lo une al interruptor de Soci web).
+        if (view.channel?.active) nodes.push(note("El automático se maneja en Soci"));
+        else nodes.push(toggleRow("Automático en este chat", view.auto, (e) => handlers.onAuto(e.target.checked)).row);
         if (view.campaignRunning) nodes.push(note("El automático no contesta mientras corre una campaña", "warn"));
         if (chat.blocked) nodes.push(note("En este chat no se puede escribir.", "warn"));
         nodes.push(button("Sugerir respuesta", () => handlers.onSuggest(), "primary", { disabled: view.loading || view.sending }));
@@ -417,7 +434,7 @@
         nodes.push(...view.files.map((file) => fileCard(file, view.sending)));
       }
     }
-    views.attend.replaceChildren(...nodes);
+    views.attend.replaceChildren(...nodes.filter(Boolean));
   }
 
   const CAMPAIGN_STATUS = {

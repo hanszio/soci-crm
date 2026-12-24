@@ -229,6 +229,10 @@ export function buildAgentSystemPrompt(input: {
   knownCustomer?: KnownCustomer | null;
   /** 024 — Lo que ya dice el File del pasajero (para no volver a preguntarlo). */
   travellerFile?: string | null;
+  /** 028 — Trato según la etiqueta de relación del contacto. Omitido, el prompt no cambia. */
+  relationTone?: string | null;
+  /** 028 — Lo que dice el file del cliente (`renderClientFile`). Omitido, el prompt no cambia. */
+  clientFile?: string | null;
   /**
    * 026 — De dónde es el cliente (dicho en el File, o pista del teléfono),
    * para ajustar la calidez. Omitido, la calidez es la de la marca.
@@ -274,6 +278,8 @@ export function buildAgentSystemPrompt(input: {
     operations ? OPERATIONS_MODE : null,
     renderKnownCustomer(input.knownCustomer, input.brandName ?? null),
     input.travellerFile ?? null,
+    input.relationTone ? `TRATO CON ESTA PERSONA (manda sobre el tono general): ${input.relationTone}` : null,
+    input.clientFile ?? null,
     translated
       ? [
           `IDIOMA (obligatorio): el cliente escribe en ${LANGUAGE_IN_PROMPT[language]}. TODO texto que le llegue (text, reply, caption, farewell) va en ${LANGUAGE_IN_PROMPT[language]}, natural, como lo escribiría un hablante nativo.`,

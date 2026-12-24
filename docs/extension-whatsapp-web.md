@@ -346,6 +346,27 @@ que no lo permite, 413, 415, 422).
 Errores que la extensión muestra sin llegar al servidor: `0` cuando falta el
 token, el servidor no está en la lista permitida, o no hay conexión.
 
+## Canal de Soci (spec 028)
+
+Si `GET /api/waweb/me` responde `channel: true` (marca con transporte `web`),
+la extensión pasa a ser el canal de WhatsApp de esa marca. Contrato:
+[specs/028-waweb-canal/contrato.md](../specs/028-waweb-canal/contrato.md).
+
+- `content/wa-bridge.js` corre en el mundo `MAIN` y usa `window.require` de
+  WhatsApp Web: `WAWebCollections` (`Msg.on("add")`, `Chat`, `Contact`) y
+  `WAWebSendTextMsgChatAction.sendTextMsgToChat`. No ve el token: habla con el
+  content script solo por `window.postMessage`.
+- `content/channel.js` valida cada mensaje del puente (forma exacta, misma
+  ventana, texto ≤ 4000, lotes ≤ 50), los pasa a `POST /api/waweb/inbox`, pide
+  `POST /api/waweb/outbox/claim` cada ~5 s, envía con pausa humana (los
+  segundos del automático, mínimo 1,5 s) y reporta a `/api/waweb/outbox/:id`.
+  Un ítem nunca se envía dos veces en la misma pestaña.
+- Atender muestra «Canal de Soci activo · N enviados»; el automático lo maneja
+  Soci. Si faltan módulos internos: «Modo pantalla: WhatsApp cambió, solo el
+  chat abierto», y todo sigue como antes (solo el chat abierto).
+- Pendiente: enviar archivos por el canal (el puente responde `sin_soporte` y
+  el ítem se reporta como fallido).
+
 ## Pruebas
 
 - `pnpm test:e2e` incluye los bloques de la extensión, conocimiento y campañas
@@ -355,7 +376,9 @@ token, el servidor no está en la lista permitida, o no hay conexión.
   carga la extensión real en Chromium sobre una página que imita WhatsApp
   (`tests/extension/wa-fixture.html`). Necesita Soci en `localhost:3100` con
   `WA_WEB_EXT=on` y los mocks, y `DATABASE_URL` apuntando a la base de ese
-  servidor.
+  servidor. Los casos 40–49 (canal, con un `window.require` falso en
+  `tests/extension/wa-internal-fixture.html` y las rutas de Soci simuladas)
+  corren solos, sin servidor ni base: `ONLY=canal node scripts/extension-selftest.mjs`.
 - Unitarias: `tests/unit/waweb-*.test.ts`.
 
 ## Confirmado en WhatsApp real (2026-12-22)

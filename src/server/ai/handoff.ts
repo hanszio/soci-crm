@@ -30,7 +30,8 @@ export type HandoffReason =
   | "ventana"
   | "cita_agendada"
   | "borrar_datos"
-  | "pais_restringido";
+  | "pais_restringido"
+  | "relacion";
 
 /**
  * Pasa la conversación a una persona. Vivía en `pipeline.ts`; se movió aquí

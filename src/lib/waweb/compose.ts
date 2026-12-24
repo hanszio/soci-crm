@@ -85,23 +85,29 @@ function parse(text: string): { nodes: Node[]; errors: string[] } {
 
 /**
  * Errores de una plantilla (vacío = correcta). Con `columns`, avisa también de
- * las variables que no son de fábrica ni una de esas columnas.
+ * las variables que no son de fábrica ni una de esas columnas. Siempre avisa de
+ * `{nombre}` con una sola llave: es spintax de una opción y saldría la palabra
+ * «nombre» tal cual en vez del dato.
  */
 export function validateTemplate(text: string, columns?: readonly string[]): string[] {
   const { nodes, errors } = parse(text);
-  if (columns) {
-    const known = new Set([...BUILTIN_VARIABLES, ...columns].map(variableKey));
-    const visit = (list: Node[]): void => {
-      for (const node of list) {
-        if (typeof node === "string") continue;
-        if ("options" in node) node.options.forEach(visit);
-        else if (!known.has(variableKey(node.variable))) {
-          errors.push(`Variable desconocida: {{${node.variable}}}`);
+  const wellFormed = errors.length === 0;
+  const variables = new Set([...BUILTIN_VARIABLES, ...(columns ?? [])].map(variableKey));
+  const visit = (list: Node[]): void => {
+    for (const node of list) {
+      if (typeof node === "string") continue;
+      if ("options" in node) {
+        const only = node.options.length === 1 && node.options[0]!.length === 1 ? node.options[0]![0] : null;
+        if (wellFormed && typeof only === "string" && variables.has(variableKey(only))) {
+          errors.push(`¿Quisiste decir {{${only.trim()}}}? Las variables van con doble llave`);
         }
+        node.options.forEach(visit);
+      } else if (columns && !variables.has(variableKey(node.variable))) {
+        errors.push(`Variable desconocida: {{${node.variable}}}`);
       }
-    };
-    visit(nodes);
-  }
+    }
+  };
+  visit(nodes);
   return [...new Set(errors)];
 }
 

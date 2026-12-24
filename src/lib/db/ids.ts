@@ -59,6 +59,9 @@ const prefixes = {
   waWebCampaign: "wcp",
   waWebCampaignRecipient: "wcr",
   waWebCampaignAttachment: "wca",
+  // 028 — canal WhatsApp Web y file del cliente
+  waWebOutbox: "wob",
+  clientFile: "cf",
 } as const;
 
 export type IdKind = keyof typeof prefixes;

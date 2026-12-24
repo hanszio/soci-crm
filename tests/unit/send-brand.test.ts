@@ -35,6 +35,8 @@ vi.mock("@/server/whatsapp/credentials", () => ({
 }));
 
 vi.mock("@/server/events/bus", () => ({ publish: () => {} }));
+// 028: estas marcas salen por la API de Meta, no por WhatsApp Web.
+vi.mock("@/server/waweb/transport", () => ({ brandTransport: async () => "api", enqueueWebSend: async () => {} }));
 
 function makeChain(rows: unknown[]) {
   const chain: Record<string, unknown> = {};

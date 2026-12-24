@@ -30,6 +30,7 @@ const HANDOFF_LABELS: Record<string, string> = {
   cita_agendada: "Cita agendada — el equipo continúa",
   borrar_datos: "Pidió borrar sus datos",
   pais_restringido: "Meta no deja escribir a su país todavía — contáctalo por otro medio",
+  relacion: "Por su etiqueta, lo atiende una persona",
 };
 
 export function ContactPanel({

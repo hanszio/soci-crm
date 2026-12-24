@@ -355,7 +355,9 @@ export function InboxClient({ channels }: { channels: readonly Channel[] }) {
                         : "text-text-3"
                     )}
                   >
-                    {selected.windowOpen
+                    {selected.brand.transport === "web"
+                      ? "whatsapp web"
+                      : selected.windowOpen
                       ? "ventana abierta"
                       : selected.contact.phone
                         ? formatPhone(selected.contact.phone)

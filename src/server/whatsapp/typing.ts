@@ -2,6 +2,7 @@ import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { getCredentialsByBrand } from "@/server/whatsapp/credentials";
 import { graphRequest } from "@/lib/meta/client";
+import { brandTransport } from "@/server/waweb/transport";
 
 /**
  * Indicador "escribiendo…" + marcar leído el último inbound. Lo usan el
@@ -32,6 +33,8 @@ export async function sendTypingIndicator(
   // Handoff/IA pausada: un humano atiende — "escribiendo…" sería mentirle.
   if (!conv.aiEnabled || conv.handoffAt) return { ok: false, reason: "ai_paused" };
   if (conv.channel !== "whatsapp") return { ok: false, reason: "channel" };
+  // 028: por WhatsApp Web no hay «escribiendo…» de la API; la extensión simula el suyo.
+  if ((await brandTransport(organizationId, conv.brandId)) === "web") return { ok: false, reason: "channel" };
 
   const msgs = await db
     .select({ waMessageId: schema.message.waMessageId })

@@ -121,6 +121,14 @@ export const brand = pgTable(
      * con la ventana cerrada no se le recuerda (queda anotado en el lead).
      */
     serviceReminderTemplate: text("service_reminder_template"),
+    /**
+     * 028 — Por dónde sale y entra el WhatsApp de la marca. `api`: Cloud API
+     * de Meta (lo de siempre). `web`: la extensión de WhatsApp Web hace de
+     * canal; los envíos van a `waweb_outbox` y la marca jamás llama a Meta.
+     */
+    whatsappTransport: text("whatsapp_transport", { enum: ["api", "web"] })
+      .notNull()
+      .default("api"),
     archivedAt: timestamp("archived_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -187,6 +195,10 @@ export type TravellerExtra = {
 /* ============================================================
  * Dominio (toda tabla lleva organization_id NOT NULL + índice org-first)
  * ============================================================ */
+
+/** 028 — Etiquetas de relación (ver `lib/relations`). */
+export { CONTACT_RELATIONS, type ContactRelation } from "@/lib/relations";
+import { CONTACT_RELATIONS } from "@/lib/relations";
 
 export const contact = pgTable(
   "contact",
@@ -268,6 +280,11 @@ export const contact = pgTable(
       .default(sql`'{}'::text[]`),
     /** 027 — Baja de correo (enlace o un clic). Aparte de la de WhatsApp (`optedOutAt`). */
     emailOptedOutAt: timestamp("email_opted_out_at"),
+    /**
+     * 028 — Relación con el negocio; la pone una persona (la IA solo propone).
+     * Decide el trato del agente y si conversa. Nulo = sin etiqueta.
+     */
+    relation: text("relation", { enum: CONTACT_RELATIONS }),
     archivedAt: timestamp("archived_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -565,6 +582,8 @@ export const conversation = pgTable(
         "borrar_datos",
         // pais_restringido = Meta no deja escribir a ese país (130497).
         "pais_restringido",
+        // relacion = la etiqueta del contacto (conflicto, amigo…) pide que lo atienda una persona (028).
+        "relacion",
       ],
     }),
     lastInboundAt: timestamp("last_inbound_at"),
@@ -1841,3 +1860,79 @@ export const waWebLicense = pgTable("waweb_license", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
+
+/**
+ * 028 — Cola de salida de las marcas con transporte `web`: lo que Soci (el
+ * agente o una persona) mandó y la extensión todavía tiene que enviar desde
+ * WhatsApp Web. Una fila por mensaje; el arriendo evita que dos pestañas lo
+ * envíen dos veces.
+ */
+export const WAWEB_OUTBOX_STATUSES = ["pendiente", "tomado", "enviado", "fallido"] as const;
+
+export const waWebOutbox = pgTable(
+  "waweb_outbox",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversation.id, { onDelete: "cascade" }),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => message.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["text", "file"] }).notNull(),
+    text: text("text"),
+    mediaAssetId: text("media_asset_id").references(() => mediaAsset.id, { onDelete: "set null" }),
+    status: text("status", { enum: WAWEB_OUTBOX_STATUSES }).notNull().default("pendiente"),
+    claimedByToken: text("claimed_by_token").references(() => waWebToken.id, { onDelete: "set null" }),
+    leaseUntil: timestamp("lease_until"),
+    attempts: integer("attempts").notNull().default(0),
+    /** Id del mensaje en WhatsApp Web cuando salió. */
+    waId: text("wa_id"),
+    error: text("error"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    sentAt: timestamp("sent_at"),
+  },
+  (t) => [
+    uniqueIndex("waweb_outbox_message_uq").on(t.messageId),
+    index("waweb_outbox_queue_idx").on(t.brandId, t.status, t.createdAt),
+  ]
+);
+
+/**
+ * 028 — File del cliente: lo que hay que saber de un cliente recurrente
+ * (empresa, trabajos, pendientes). Uno por contacto. `accesses` guarda solo
+ * dónde está cada acceso en Sword, jamás el valor.
+ */
+export type ClientFileWork = { title: string; status: "en_curso" | "terminado" | "pausado"; since?: string | null; until?: string | null };
+export type ClientFileAccess = { label: string; swordPath: string };
+
+export const clientFile = pgTable(
+  "client_file",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    contactId: text("contact_id")
+      .notNull()
+      .references(() => contact.id, { onDelete: "cascade" }),
+    company: text("company"),
+    industry: text("industry"),
+    summary: text("summary"),
+    works: jsonb("works").$type<ClientFileWork[]>().notNull().default(sql`'[]'::jsonb`),
+    pending: jsonb("pending").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    accesses: jsonb("accesses").$type<ClientFileAccess[]>().notNull().default(sql`'[]'::jsonb`),
+    /** Internas: el agente no las lee. */
+    notes: text("notes"),
+    source: text("source", { enum: ["generado", "editado"] }).notNull().default("editado"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("client_file_contact_uq").on(t.organizationId, t.contactId)]
+);

@@ -9,6 +9,8 @@ export type BrandRefDto = {
   /** Hex del acento; null ⇒ el acento de la empresa. */
   color: string | null;
   logo: string | null;
+  /** 028: `web` = la marca atiende por la extensión de WhatsApp Web. Ausente = `api`. */
+  transport?: "api" | "web";
 };
 
 /**
@@ -73,6 +75,8 @@ export type ConversationDto = {
     nationality?: string | null;
     /** 027: etiquetas del contacto. */
     tags?: string[];
+    /** 028: etiqueta de relación (cliente_amigo, proveedor…), o null. */
+    relation?: string | null;
   };
   stageName: string | null;
   /** 020: ISO de cuando las reglas la marcaron como publicidad, o null. */
@@ -191,6 +195,8 @@ export type ContactDto = {
   traveller?: TravellerDto;
   /** 027 — Etiquetas en minúsculas (`formulario`, `seguimiento`…). */
   tags?: string[];
+  /** 028 — Etiqueta de relación, o null. */
+  relation?: string | null;
   /** 027 — ISO de la baja de correo, o null. */
   emailOptedOutAt?: string | null;
 };

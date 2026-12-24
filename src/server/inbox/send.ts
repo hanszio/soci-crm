@@ -30,6 +30,7 @@ import {
 } from "@/server/channels/capabilities";
 import { isChannelEnabled } from "@/server/channels/enabled";
 import { serializeMessage } from "@/server/inbox/ingest";
+import { brandTransport, enqueueWebSend } from "@/server/waweb/transport";
 import {
   saveMediaFile,
   uploadGraphMedia,
@@ -99,7 +100,14 @@ type SendTarget = {
   instagram?: InstagramCredentials;
   /** 017: presente solo en conversaciones de Messenger. */
   messenger?: MessengerCredentials;
+  /**
+   * 028: la marca sale por WhatsApp Web. El mensaje se guarda `pending` y va
+   * a la cola de la extensión; no hay credenciales de Meta que usar.
+   */
+  web?: { brandId: string };
 };
+
+const WEB_UNSUPPORTED = "Por WhatsApp Web solo se envían textos y archivos";
 
 /**
  * Pre-flight común de todo envío por la conversación (008): existencia +
@@ -207,6 +215,20 @@ async function prepareSend(
       credentials: null,
       recipient: fbRecipient,
       messenger: fbCreds,
+    };
+  }
+
+  // 028: una marca con transporte `web` no tiene ventana de 24 h ni número
+  // de la API: lo envía la extensión desde WhatsApp Web. Jamás toca Meta.
+  if (
+    row.conversation.brandId &&
+    (await brandTransport(organizationId, row.conversation.brandId)) === "web"
+  ) {
+    return {
+      conversation: row.conversation,
+      credentials: null,
+      recipient: row.contact.phone ?? row.contact.waIdentity,
+      web: { brandId: row.conversation.brandId },
     };
   }
 
@@ -324,6 +346,28 @@ export async function sendText(input: {
   });
   const { credentials, recipient } = target;
 
+  if (target.web) {
+    const messageId = await persistOutbound({
+      organizationId: input.organizationId,
+      conversationId: input.conversationId,
+      waMessageId: null,
+      type: "text",
+      text: input.text,
+      status: "pending",
+      aiGenerated: input.aiGenerated,
+      origin: input.aiGenerated ? "ai" : "operator",
+    });
+    await enqueueWebSend({
+      organizationId: input.organizationId,
+      brandId: target.web.brandId,
+      conversationId: input.conversationId,
+      messageId,
+      kind: "text",
+      text: input.text,
+    });
+    return { messageId };
+  }
+
   const waMessageId = target.instagram
     ? await callInstagramSend(target, input.text)
     : target.messenger
@@ -405,6 +449,31 @@ export async function sendMediaMessage(input: {
     })
     .returning();
   const asset = assetRows[0]!;
+
+  if (target.web) {
+    const messageId = await persistOutbound({
+      organizationId: input.organizationId,
+      conversationId: input.conversationId,
+      waMessageId: null,
+      type: kind,
+      text: null,
+      status: "pending",
+      aiGenerated: input.aiGenerated,
+      origin: input.aiGenerated ? "ai" : "operator",
+      mediaAssetId: assetId,
+      media: asset,
+    });
+    await enqueueWebSend({
+      organizationId: input.organizationId,
+      brandId: target.web.brandId,
+      conversationId: input.conversationId,
+      messageId,
+      kind: "file",
+      text: input.caption ?? null,
+      mediaAssetId: assetId,
+    });
+    return { messageId };
+  }
 
   try {
     const waMediaId = await uploadGraphMedia(credentials!, input.file);
@@ -492,10 +561,9 @@ export async function sendStructured(
     | { kind: "contacts"; contacts: ContactInput[] }
   )
 ): Promise<SendResult> {
-  const { credentials, recipient } = await prepareSend(
-    input.conversationId,
-    input.organizationId
-  );
+  const target = await prepareSend(input.conversationId, input.organizationId);
+  if (target.web) throw new SendError("meta_error", WEB_UNSUPPORTED);
+  const { credentials, recipient } = target;
   // Ubicaciones y contactos son mensajes de WhatsApp: en los demás canales no
   // hay credenciales de WhatsApp que usar y Graph los rechazaría.
   if (!credentials) {

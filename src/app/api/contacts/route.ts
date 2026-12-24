@@ -15,6 +15,7 @@ import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
 import { normalizeMx } from "@/lib/meta/client";
 import { digitsOnly, normalizeText } from "@/lib/search";
+import { CONTACT_RELATIONS, type ContactRelation } from "@/lib/relations";
 import { parseTagsParam } from "@/lib/tags";
 
 import { serializeContact } from "@/server/contacts";
@@ -45,6 +46,11 @@ export const GET = withAuth(async (session, req: Request) => {
   const wantCodes = nationalityParam.map(normalizeCountryCode).filter((x): x is string => !!x);
   // 027 — Etiquetas (`?tags=formulario,seguimiento`): basta con una.
   const tagsParam = parseTagsParam(url.searchParams.get("tags"));
+  // 028: `?relations=cliente_amigo,proveedor` (basta con una).
+  const relationsParam = (url.searchParams.get("relations") ?? "")
+    .split(",")
+    .map((r) => r.trim())
+    .filter((r): r is ContactRelation => (CONTACT_RELATIONS as readonly string[]).includes(r));
   const brandParam = (url.searchParams.get("brands") ?? "")
     .split(",")
     .map((x) => x.trim())
@@ -125,6 +131,7 @@ export const GET = withAuth(async (session, req: Request) => {
     allowed ? contactInBrands(allowed) : undefined,
     brandIds ? contactInBrands(brandIds) : undefined,
     includeArchived ? undefined : isNull(schema.contact.archivedAt),
+    relationsParam.length ? inArray(schema.contact.relation, relationsParam) : undefined,
   ];
   const tagsCond = tagsParam.length ? arrayOverlaps(schema.contact.tags, tagsParam) : undefined;
   const nationalityCond =

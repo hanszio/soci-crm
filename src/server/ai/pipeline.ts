@@ -37,6 +37,8 @@ import {
 import { applyHandoff, matchesHandoffIntent } from "@/server/ai/handoff";
 import type { OriginHint } from "@/server/ai/tourism";
 import { buildAgentSystemPrompt, renderBusinessHours, renderKb, renderTravellerFile } from "@/server/ai/prompts";
+import { RELATION_TONE } from "@/lib/relations";
+import { getClientFile, renderClientFile } from "@/server/contacts/client-file";
 import { renderCatalog, renderCatalogContent } from "@/server/catalog/prompt";
 import { rankFichas } from "@/server/knowledge/fichas";
 import { gradePassages, MAX_EVIDENCE, MAX_GRADED, selectEvidence, summarizeGrades } from "@/server/knowledge/grade";
@@ -230,6 +232,14 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     : await loadKnownCustomer(organizationId, conversation.contactId, brandId).catch(() => null);
   const traveller = await loadTravellerFile(organizationId, conversation.contactId).catch(() => null);
   const travellerFile = traveller?.file ?? null;
+  // 028 — La etiqueta de relación pone el trato (de usted, de tú, de pata).
+  const relationTone = conversation.isTest
+    ? null
+    : await loadRelationTone(organizationId, conversation.contactId).catch(() => null);
+  // 028 — File del cliente recurrente: empresa, trabajos, pendientes (sin notas ni accesos).
+  const clientFile = conversation.isTest
+    ? null
+    : renderClientFile(await getClientFile(organizationId, conversation.contactId).catch(() => null));
   // 026 — Procedencia para la calidez: la dicha en el File manda; el prefijo
   // del teléfono es solo pista. En el Laboratorio no hay teléfono real.
   const origin = traveller?.origin ?? null;
@@ -573,6 +583,8 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           operations,
           knownCustomer,
           travellerFile,
+          relationTone,
+          clientFile,
           origin,
           businessHours: [brandAddress ? `Dirección de ${branding!.name}: ${brandAddress}` : null, businessHours]
             .filter(Boolean)
@@ -1368,4 +1380,14 @@ async function appendLeadNote(
       updatedAt: new Date(),
     })
     .where(eq(schema.contact.id, contact.id));
+}
+
+/** 028 — Trato que pide la etiqueta de relación del contacto (null = el de siempre). */
+async function loadRelationTone(organizationId: string, contactId: string): Promise<string | null> {
+  const [row] = await getDb()
+    .select({ relation: schema.contact.relation })
+    .from(schema.contact)
+    .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
+    .limit(1);
+  return row?.relation ? (RELATION_TONE[row.relation] ?? null) : null;
 }

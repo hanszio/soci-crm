@@ -34,6 +34,10 @@ const EXCEPCIONES: Record<string, string> = {
   // con todo lo suyo, sea de la marca que sea.
   [path.join("server", "seed", "demo.ts")]:
     "limpieza de la demo anterior: borra todo lo de sus contactos",
+  // 028: el file del cliente es uno por contacto; lo propone leyendo su
+  // historial en todas las marcas (solo dueño o admin, que ven todas).
+  [path.join("server", "contacts", "client-file.ts")]:
+    "file del cliente: uno por contacto, se arma con su historial en todas las marcas",
 };
 
 function archivosTs(dir: string): string[] {

@@ -7,6 +7,8 @@ import { FichaPanel } from "@/components/ficha-panel";
 import { EMPTY_TRAVELLER, FilePanel } from "@/components/file/file-panel";
 import { NationalityBadge } from "@/components/file/country-picker";
 import { TagEditor } from "@/components/file/tag-editor";
+import { RelationPicker } from "@/components/file/relation-picker";
+import { ClientFilePanel } from "@/components/file/client-file-panel";
 import { travellerDisplayName } from "@/lib/traveller";
 import type { ContactDto, FichaDto, FichaValue, TravellerDto } from "@/lib/types";
 
@@ -90,6 +92,12 @@ export function FileView({ contactId }: { contactId: string }) {
             />
           </div>
           <div className="space-y-6">
+            <RelationPicker
+              contactId={contactId}
+              relation={contact.relation ?? null}
+              onSaved={(relation) => setContact((c) => (c ? { ...c, relation } : c))}
+            />
+            <ClientFilePanel contactId={contactId} />
             <TagEditor
               contactId={contactId}
               tags={contact.tags ?? []}

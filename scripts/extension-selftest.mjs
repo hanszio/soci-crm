@@ -9,6 +9,11 @@
  * Las campañas tienen una pausa mínima de 20 s. Para no esperar, la prueba
  * reescribe `delayMs` en la respuesta de `/next` y atrasa `sent_at` con SQL: ni
  * la extensión ni el servidor tienen un modo de prueba.
+ *
+ * Canal de Soci (028): los casos 40+ usan `tests/extension/wa-internal-fixture.html`
+ * (un `window.require` falso) y simulan las rutas de Soci con `context.route`,
+ * así que no dependen del servidor. Solos, sin servidor ni base:
+ *   ONLY=canal node scripts/extension-selftest.mjs
  */
 
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -22,6 +27,7 @@ import postgres from "postgres";
 const BASE = "http://localhost:3100"; // la extensión solo admite este local
 const FIXTURE_PORT = 3199;
 const FIXTURE_URL = `http://localhost:${FIXTURE_PORT}/`;
+const ONLY = process.env.ONLY ?? "";
 const root = (path) => fileURLToPath(new URL(`../${path}`, import.meta.url));
 
 let cookie = "";
@@ -86,9 +92,13 @@ async function prepare() {
   const health = await fetch(`${BASE}/api/health`).catch(() => null);
   if (!health?.ok) throw new Error(`Soci no responde en ${BASE}/api/health`);
 
-  const admin = { email: "e2e@vocero.test", password: "password-e2e-123" };
+  // En una base limpia el dueño de plataforma es `e2e@vocero.test`; en la base
+  // local de trabajo, el de `LOCAL_LOGIN_*`.
+  const admin = process.env.LOCAL_LOGIN_EMAIL && process.env.LOCAL_LOGIN_PASSWORD && process.env.SELFTEST_LOCAL_ADMIN === "on"
+    ? { email: process.env.LOCAL_LOGIN_EMAIL, password: process.env.LOCAL_LOGIN_PASSWORD }
+    : { email: "e2e@vocero.test", password: "password-e2e-123" };
   let entra = await api("/api/auth/sign-in/email", { method: "POST", body: JSON.stringify(admin) });
-  if (!entra.res.ok) {
+  if (!entra.res.ok && admin.email === "e2e@vocero.test") {
     entra = await api("/api/auth/sign-up/email", {
       method: "POST",
       body: JSON.stringify({ ...admin, name: "Operador E2E" }),
@@ -121,10 +131,12 @@ async function prepare() {
   return { token: alta.json.token, orgName, adminCookie, organizationId: created.json.organization.organizationId };
 }
 
-function serveFixture(html) {
-  const server = createServer((_req, res) => {
+/** `/` es el fixture de DOM; `/interno` le suma los módulos internos falsos. */
+function serveFixture(html, internal) {
+  const composed = html.toString().replace("</head>", `${internal}\n</head>`);
+  const server = createServer((req, res) => {
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(html);
+    res.end(req.url.startsWith("/interno") ? composed : html);
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -137,7 +149,7 @@ async function copyExtension(dir) {
   await cp(root("extension/soci-whatsapp-web"), dir, { recursive: true });
   const path = join(dir, "manifest.json");
   const manifest = JSON.parse(await readFile(path, "utf8"));
-  manifest.content_scripts[0].matches.push(`http://localhost:${FIXTURE_PORT}/*`);
+  for (const entry of manifest.content_scripts) entry.matches.push(`http://localhost:${FIXTURE_PORT}/*`);
   await writeFile(path, JSON.stringify(manifest, null, 2));
 }
 
@@ -978,15 +990,215 @@ async function run(ctx, sw, { token, orgName, organizationId, adminCookie }, sql
   });
 }
 
+/**
+ * Canal de Soci (028): puente con `window.require` falso y rutas de Soci
+ * simuladas. No toca el servidor ni la base.
+ */
+async function canalCases(ctx, sw) {
+  const LID = "111222333444555@lid";
+  const stub = { channel: true, inbox: [], claims: 0, queue: [], reports: [], files: 0, me: 0 };
+  const json = (route, body, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+  await ctx.route(`${BASE}/api/waweb/**`, async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/waweb/me") {
+      stub.me++;
+      return json(route, { brand: { id: "brd_canal", name: "Marca canal" }, organization: { name: "Empresa canal" }, channel: stub.channel });
+    }
+    if (path === "/api/waweb/inbox" && request.method() === "POST") {
+      const { messages } = request.postDataJSON();
+      stub.inbox.push(...messages);
+      return json(route, { accepted: messages.length, duplicated: 0, skipped: 0 });
+    }
+    if (path === "/api/waweb/outbox/claim" && request.method() === "POST") {
+      stub.claims++;
+      const items = [];
+      for (const entry of stub.queue) {
+        if (entry.left > 0) {
+          entry.left--;
+          items.push(entry.item);
+        }
+      }
+      return json(route, { leaseMs: 120_000, items });
+    }
+    const file = /^\/api\/waweb\/outbox\/([a-z0-9_]+)\/file$/.exec(path);
+    if (file) {
+      stub.files++;
+      return route.fulfill({ status: 200, contentType: "image/png", headers: { "content-disposition": "attachment; filename*=UTF-8''foto.png" }, body: PNG });
+    }
+    const report = /^\/api\/waweb\/outbox\/([a-z0-9_]+)$/.exec(path);
+    if (report && request.method() === "POST") {
+      stub.reports.push({ id: report[1], body: request.postDataJSON() });
+      return json(route, { ok: true });
+    }
+    return json(route, { error: { code: "not_found" } }, 404);
+  });
+
+  const saved = await sw.evaluate(() => chrome.storage.local.get(["delayMin", "delayMax"]));
+  await sw.evaluate(() => chrome.storage.local.set({ delayMin: 0, delayMax: 0 }));
+  const opened = [];
+  const openPage = async (query = "") => {
+    const page = await ctx.newPage();
+    opened.push(page);
+    await page.goto(`${FIXTURE_URL}interno${query}`);
+    const panel = page.locator("aside.soci-ext-panel");
+    const launcher = page.locator('.soci-ext-launch[data-soci-ext="1"]').first();
+    await until(() => launcher.isVisible());
+    await launcher.click();
+    await until(() => panel.isVisible());
+    return { page, panel };
+  };
+  const incoming = (page, options) => page.evaluate((o) => window.__fake.incoming(o), options);
+  const inboxHas = (waId, timeout = 15_000) => until(() => stub.inbox.find((m) => m.waId === waId), timeout);
+  const fakeSent = (page) => page.evaluate(() => window.__fake.sent.slice());
+  const reportOf = (id, timeout = 30_000) => until(() => stub.reports.find((r) => r.id === id), timeout);
+
+  try {
+    const { page, panel } = await openPage();
+    const line = panel.locator("[data-soci-channel]");
+
+    await caso("40. Canal: el puente arranca y el panel lo dice", async () => {
+      ok("pregunta a Soci si es canal", await until(() => stub.me > 0));
+      ok("«Canal de Soci activo · 0 enviados»", await until(async () => (await line.getAttribute("data-soci-channel").catch(() => null)) === "on" && (await line.innerText()).includes("Canal de Soci activo · 0 enviados")), await panel.innerText());
+      await page.evaluate(() => window.__wa.openChat("Cliente Canal", [{ dir: "in", text: "Hola" }]));
+      await until(() => panel.locator("h2.soci-ext-chat", { hasText: "Cliente Canal" }).isVisible());
+      ok("en vez del interruptor, «El automático se maneja en Soci»",
+        (await panel.getByText("El automático se maneja en Soci").isVisible()) && (await panel.getByRole("switch", { name: "Automático en este chat" }).count()) === 0,
+        await panel.innerText());
+    });
+
+    await caso("41. Canal: un mensaje entrante llega a Soci", async () => {
+      const waId = await incoming(page, { chatId: LID, body: "hola canal", notifyName: "Cliente Canal" });
+      const got = await inboxHas(waId);
+      ok("Soci recibe el mensaje", Boolean(got), JSON.stringify(stub.inbox));
+      ok("con la forma exacta del contrato", got && JSON.stringify(Object.keys(got).sort()) === JSON.stringify(["at", "chatId", "fromMe", "name", "phone", "text", "type", "waId"]), JSON.stringify(got));
+      ok("chat @lid, teléfono desde el contacto, entrante y de texto",
+        got?.chatId === LID && got.phone === "+51999000111" && got.name === "Cliente Canal" && got.fromMe === false && got.type === "text" && got.text === "hola canal" && Number.isInteger(got.at) && waId.startsWith("false_"),
+        JSON.stringify(got));
+      const classic = await incoming(page, { chatId: "51999000222@c.us", body: "hola desde c.us" });
+      const second = await inboxHas(classic);
+      ok("en @c.us el teléfono sale del id", second?.phone === "+51999000222", JSON.stringify(second));
+    });
+
+    await caso("42. Canal: lo escrito desde el teléfono va con fromMe", async () => {
+      const waId = await incoming(page, { chatId: LID, fromMe: true, body: "te escribo desde el celular" });
+      const got = await inboxHas(waId);
+      ok("llega con fromMe:true", got?.fromMe === true && got.text === "te escribo desde el celular", JSON.stringify(got));
+    });
+
+    await caso("43. Canal: grupos, estados, avisos e historial no se mandan", async () => {
+      const ignored = [
+        await incoming(page, { chatId: "123456789-987654@g.us", body: "hola grupo" }),
+        await incoming(page, { chatId: "status@broadcast", type: "image", caption: "mi estado" }),
+        await incoming(page, { chatId: "120363000000000000@newsletter", body: "boletín" }),
+        await incoming(page, { chatId: LID, type: "e2e_notification", body: "" }),
+        await incoming(page, { chatId: LID, type: "call_log", body: "" }),
+        await incoming(page, { chatId: LID, body: "mensaje viejo", isNewMsg: false }),
+        await incoming(page, { chatId: LID, body: "de hace una semana", t: Math.floor(Date.now() / 1000) - 7 * 86400 }),
+        await incoming(page, { chatId: "999888777666@lid", body: "nota para mí" }),
+      ];
+      const image = await incoming(page, { chatId: LID, type: "image", body: "/9j/miniatura-base64", caption: "mira esta foto" });
+      const sentinel = await incoming(page, { chatId: LID, body: "centinela 43" });
+      await inboxHas(sentinel);
+      const leaked = stub.inbox.filter((m) => ignored.includes(m.waId));
+      ok("ninguno de los ignorados llegó", leaked.length === 0, JSON.stringify(leaked));
+      const img = stub.inbox.find((m) => m.waId === image);
+      ok("una imagen va como image con su pie, sin la miniatura", img?.type === "image" && img.text === "mira esta foto", JSON.stringify(img));
+    });
+
+    await caso("44. Canal: la cola se envía una vez y se reporta", async () => {
+      const item = { id: "wob_texto1", chatId: LID, phone: null, type: "text", text: "Respuesta desde Soci", file: null };
+      // Se ofrece en dos pedidos seguidos (como si el arriendo venciera): debe salir una vez.
+      stub.queue.push({ item, left: 2 });
+      const report = await reportOf("wob_texto1");
+      const sent = (await fakeSent(page)).filter((s) => s.text === "Respuesta desde Soci");
+      ok("se envió por los módulos internos", sent.length === 1 && sent[0].chatId === LID, JSON.stringify(sent));
+      ok("reporta sent con el waId de WhatsApp", report?.body?.status === "sent" && report.body.waId === sent[0]?.waId && report.body.waId.startsWith("true_"), JSON.stringify(report));
+      const claimsAt = stub.claims;
+      await until(() => stub.claims >= claimsAt + 2, 20_000);
+      const again = (await fakeSent(page)).filter((s) => s.text === "Respuesta desde Soci");
+      ok("ofrecido de nuevo, no se reenvía", again.length === 1, JSON.stringify(again));
+      const sentinel = await incoming(page, { chatId: LID, body: "centinela 44" });
+      await inboxHas(sentinel);
+      ok("lo que envió la extensión no vuelve a Soci como fromMe", !stub.inbox.some((m) => m.waId === sent[0]?.waId), JSON.stringify(stub.inbox.filter((m) => m.fromMe)));
+      ok("el panel cuenta «1 enviados»", await until(async () => (await line.innerText()).includes("1 enviados")), await line.innerText());
+    });
+
+    await caso("45. Canal: sin chatId, el chat se arma desde el teléfono", async () => {
+      stub.queue.push({ item: { id: "wob_telefono", chatId: null, phone: "+51999000333", type: "text", text: "Hola, te escribe Soci", file: null }, left: 1 });
+      stub.queue.push({ item: { id: "wob_lidtel", chatId: null, phone: "+51999000111", type: "text", text: "Al chat @lid por teléfono", file: null }, left: 1 });
+      const first = await reportOf("wob_telefono");
+      const second = await reportOf("wob_lidtel");
+      const sent = await fakeSent(page);
+      ok("número nuevo: crea el chat y envía", first?.body?.status === "sent" && sent.some((s) => s.chatId === "51999000333@c.us" && s.text === "Hola, te escribe Soci"), JSON.stringify([first, sent]));
+      ok("número conocido: usa su chat @lid", second?.body?.status === "sent" && sent.some((s) => s.chatId === LID && s.text === "Al chat @lid por teléfono"), JSON.stringify([second, sent]));
+    });
+
+    await caso("46. Canal: un archivo se baja y se reporta sin soporte", async () => {
+      const filesBefore = stub.files;
+      stub.queue.push({ item: { id: "wob_archivo", chatId: LID, phone: null, type: "file", text: "el pie", file: { id: "wob_archivo", fileName: "foto.png", mimeType: "image/png" } }, left: 1 });
+      const report = await reportOf("wob_archivo");
+      ok("baja el archivo de Soci", stub.files > filesBefore);
+      ok("reporta failed con el motivo", report?.body?.status === "failed" && /archivos/.test(report.body.reason), JSON.stringify(report));
+      ok("no salió nada", !(await fakeSent(page)).some((s) => s.text === "el pie"));
+    });
+
+    await caso("47. Canal: un pedido falso desde la página no se acepta como mensaje", async () => {
+      const before = stub.inbox.length;
+      await page.evaluate(() => {
+        window.postMessage({ source: "soci-bridge", type: "msg", payload: { waId: "x", chatId: "1@c.us", phone: null, name: null, fromMe: false, type: "text", text: "hola", at: 1, extra: 1 } }, "*");
+        window.postMessage({ source: "soci-bridge", type: "msg", payload: { waId: "y", chatId: "1@g.us", phone: null, name: null, fromMe: false, type: "text", text: "hola", at: 1 } }, "*");
+      });
+      const sentinel = await incoming(page, { chatId: LID, body: "centinela 47" });
+      await inboxHas(sentinel);
+      ok("formas que no son del contrato se ignoran", !stub.inbox.slice(before).some((m) => ["x", "y"].includes(m.waId)));
+      const long = await incoming(page, { chatId: LID, body: "a".repeat(5000) });
+      ok("el texto se corta a 4000", (await inboxHas(long))?.text?.length === 4000);
+    });
+    await page.close();
+
+    await caso("48. Canal: si faltan módulos, «Modo pantalla»", async () => {
+      const claims = stub.claims;
+      const screen = await openPage("?sin=WAWebSendTextMsgChatAction");
+      const shown = await until(async () => (await screen.panel.locator('[data-soci-channel="screen"]').count()) > 0, 30_000);
+      ok("el panel muestra «Modo pantalla: WhatsApp cambió, solo el chat abierto»", shown && (await screen.panel.innerText()).includes("Modo pantalla: WhatsApp cambió, solo el chat abierto"), await screen.panel.innerText());
+      await screen.page.evaluate(() => window.__wa.openChat("Cliente Canal", [{ dir: "in", text: "Hola" }]));
+      ok("vuelve el interruptor del modo pantalla", await until(() => screen.panel.getByRole("switch", { name: "Automático en este chat" }).isVisible()));
+      ok("no pide la cola", stub.claims === claims, `${claims} → ${stub.claims}`);
+      await screen.page.close();
+    });
+
+    await caso("49. Canal apagado: no se usa inbox ni cola", async () => {
+      stub.channel = false;
+      const before = { inbox: stub.inbox.length, claims: stub.claims };
+      const off = await openPage();
+      await sleep(1500);
+      await incoming(off.page, { chatId: LID, body: "sin canal" });
+      await sleep(7000);
+      ok("no manda a inbox ni pide la cola", stub.inbox.length === before.inbox && stub.claims === before.claims, JSON.stringify([before, stub.inbox.length, stub.claims]));
+      ok("sin línea del canal", (await off.panel.locator("[data-soci-channel]").count()) === 0);
+      await off.page.close();
+    });
+  } finally {
+    for (const p of opened) await p.close().catch(() => {});
+    await sw.evaluate((values) => chrome.storage.local.set(values), { delayMin: saved.delayMin ?? 8, delayMax: saved.delayMax ?? 20 });
+    await ctx.unroute(`${BASE}/api/waweb/**`);
+  }
+}
+
 async function main() {
   const extDir = await mkdtemp(join(tmpdir(), "soci-ext-"));
   const profile = await mkdtemp(join(tmpdir(), "soci-ext-perfil-"));
   let server;
   let ctx;
-  const sql = postgres(process.env.DATABASE_URL, { max: 1, onnotice: () => {} });
+  // `ONLY=canal`: solo los casos del canal, sin servidor ni base.
+  const sql = ONLY === "canal" ? null : postgres(process.env.DATABASE_URL, { max: 1, onnotice: () => {} });
   try {
-    const setup = await prepare();
-    server = await serveFixture(await readFile(root("tests/extension/wa-fixture.html")));
+    const setup = sql ? await prepare() : null;
+    server = await serveFixture(
+      await readFile(root("tests/extension/wa-fixture.html")),
+      await readFile(root("tests/extension/wa-internal-fixture.html"), "utf8")
+    );
     await copyExtension(extDir);
     let loaded;
     try {
@@ -996,14 +1208,19 @@ async function main() {
       loaded = await launch(extDir, profile, []);
     }
     ctx = loaded.ctx;
-    const [mine] = await sql`select id from organization where id = ${setup.organizationId}`;
-    if (!mine) throw new Error("DATABASE_URL no es la base del servidor: las pruebas de campañas la necesitan");
-    await run(ctx, loaded.sw, setup, sql);
+    if (sql) {
+      const [mine] = await sql`select id from organization where id = ${setup.organizationId}`;
+      if (!mine) throw new Error("DATABASE_URL no es la base del servidor: las pruebas de campañas la necesitan");
+      await run(ctx, loaded.sw, setup, sql);
+    } else {
+      await loaded.sw.evaluate((values) => chrome.storage.local.set(values), { server: BASE, token: "soci_wwt_prueba_canal" });
+    }
+    await canalCases(ctx, loaded.sw);
   } catch (error) {
     ok("la prueba corrió completa", false, String(error?.stack ?? error));
   } finally {
     await ctx?.close().catch(() => {});
-    await sql.end();
+    await sql?.end();
     server?.closeAllConnections();
     server?.close();
     await rm(extDir, { recursive: true, force: true });
