@@ -33,8 +33,8 @@ const envSchema = z.object({
   OPENROUTER_MODEL: z.string().optional(),
   OPENROUTER_JUDGE_MODEL: z.string().optional(),
   // T1.1 — proveedores de IA por Vercel AI SDK. Modelo en formato
-  // `proveedor/modelo` (anthropic/claude-sonnet-4-5, openai/gpt-5-mini,
-  // google/gemini-2.5-flash, openrouter/anthropic/claude-sonnet-4.5,
+  // `proveedor/modelo` (anthropic/claude-sonnet-5-6, openai/gpt-5-mini,
+  // google/gemini-2.5-flash, openrouter/anthropic/claude-sonnet-5.6,
   // compat/llama-3.3-70b-versatile). Sin AI_MODEL se deriva de OPENROUTER_*.
   AI_MODEL: z.string().optional(),
   AI_JUDGE_MODEL: z.string().optional(),

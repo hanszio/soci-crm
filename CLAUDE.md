@@ -99,8 +99,8 @@ Ver `.env.example` (cada una con guía inline). Las claves: `APP_BASE_URL`,
 
 ```bash
 OPENROUTER_API_TOKEN=sk-or-...
-OPENROUTER_MODEL=anthropic/claude-sonnet-4.5
-OPENROUTER_JUDGE_MODEL=anthropic/claude-haiku-4.5   # opcional: juez más barato
+OPENROUTER_MODEL=anthropic/claude-sonnet-5.6
+OPENROUTER_JUDGE_MODEL=anthropic/claude-haiku-5.5   # opcional: juez más barato
 ```
 
 Para el self-test local existe además el modo de pruebas interno (mocks) —
