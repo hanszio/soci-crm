@@ -31,6 +31,7 @@ export const SUMMARY_PROMPT = [
   "- qué ya se le dijo (precios, formas de pago, lo que incluye) y qué se le prometió;",
   "- qué falta para cerrar (precio, formulario, adelanto, disponibilidad).",
   "No inventes datos. Si algo no se dijo, no lo pongas.",
+  "Reporta el pedido ACTUAL: si antes pidió otro tour, no lo mezcles. No atribuyas al cliente lo que solo dijo el negocio (mencionar formas de pago no es que el cliente las aceptó).",
   'Responde ÚNICAMENTE el JSON {"summary":"..."}.',
 ].join("\n");
 

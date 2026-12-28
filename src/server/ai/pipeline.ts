@@ -16,6 +16,7 @@ import { bubblesFor, queueFollowUps } from "@/server/jobs/bubbles";
 import { draftHandoffSummary } from "@/server/ai/handoff-summary";
 import { splitChatBubbles } from "@/server/ai/bubbles";
 import { isWaWebMirror } from "@/server/waweb/mirror-identity";
+import { focusFicha } from "@/server/guard/schedule";
 import { polishWording, wantsVoseo } from "@/server/ai/wording";
 import { getSendableItem, listActiveItems, readItemFile } from "@/server/catalog/items";
 import { isPlainRequest, matchByDuration, prioritize, renderDurationMatch } from "@/server/catalog/match";
@@ -687,6 +688,10 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       if ((mode === "shadow" || mode === "on") && authoredText(decidedAction) !== null) {
         const activeBooking = await hasActiveBooking(organizationId, conversation.contactId, brandId).catch(() => false);
         const customerTexts = history.filter((m) => m.direction === "in" && m.text).map((m) => m.text!);
+        // 030 — De qué tour se habla: lo último de la conversación (de los dos
+        // lados: el agente suele nombrar el tour) y lo que redactó el modelo.
+        const recentCustomer = history.filter((m) => m.text).slice(-10).map((m) => m.text!);
+        const fichas = kb.filter((e) => e.kind === "qa");
         const review = await reviewAuthoredAction(decidedAction, {
           mode,
           contextFor: (candidate) =>
@@ -700,6 +705,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
               allowedDomains: profile.allowedDomains,
               maxChars: profile.maxReplyChars,
               humanPersona: profile.humanPersona,
+              focusFicha: focusFicha(fichas, [...recentCustomer, authoredText(candidate) ?? ""]),
             }),
           // Una sola nueva redacción, sin el ciclo de reintentos del proveedor.
           redraft: async (note) => {

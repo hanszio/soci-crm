@@ -319,6 +319,11 @@
   const isOpen = () => Boolean(root && !root.hidden);
 
   function replyCard(reply, index, busy) {
+    // 030 — Lo que ya envió el automático queda a la vista, sin botones para reenviarlo.
+    if (reply.sent) {
+      return h("div", { class: "soci-ext-card" },
+        h("p", { class: "soci-ext-report", text: reply.text }), note("Enviado por el automático", "ok"));
+    }
     const area = h("textarea", {
       class: "soci-ext-input soci-ext-reply",
       rows: 4,

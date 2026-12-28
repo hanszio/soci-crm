@@ -501,6 +501,8 @@
             throw new Error("El automático no pudo escribir en la caja");
           }
           if (!(await dom.clickSend())) throw new Error("El automático no encontró el botón de enviar");
+          if (result.replies[i]) result.replies[i].sent = true;
+          render();
         }
         if (files.length === 0) return;
         if (texts.length > 0) {

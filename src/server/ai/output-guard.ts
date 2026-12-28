@@ -10,7 +10,8 @@
 // «escribirá», «escribira» y «ESCRIBIRÁ» caen en la misma expresión. El texto que se devuelve es
 // siempre el original.
 
-import { unbackedAmounts } from "@/server/guard/amounts";
+import { headcounts, unbackedAmounts } from "@/server/guard/amounts";
+import { foreignTimes, formatTime, type Ficha } from "@/server/guard/schedule";
 
 export type OutboundRule =
   | "internal_leak"
@@ -18,6 +19,7 @@ export type OutboundRule =
   | "claims_booking"
   | "claims_handoff"
   | "unbacked_amount"
+  | "foreign_schedule"
   | "foreign_url"
   | "too_long";
 
@@ -37,6 +39,8 @@ export type OutboundContext = {
   maxChars: number;
   /** 030 — El agente es una persona del equipo: con traspaso real, sus promesas en primera persona tienen respaldo. */
   humanPersona?: boolean;
+  /** 030 — La ficha del tour del que se está hablando: sus horas son las únicas que valen. */
+  focusFicha?: Ficha | null;
 };
 
 export type OutboundResult =
@@ -346,8 +350,12 @@ export function checkOutbound(text: string, ctx: OutboundContext): OutboundResul
   }
 
   // 5. Montos sin respaldo en el conocimiento ni en lo que escribió el cliente.
-  const sinRespaldo = unbackedAmounts(text, [ctx.knowledge, ...ctx.customerTexts]);
+  const sinRespaldo = unbackedAmounts(text, [ctx.knowledge, ...ctx.customerTexts], headcounts(ctx.customerTexts));
   if (sinRespaldo.length > 0) return fallo("unbacked_amount", sinRespaldo.join(", "), text);
+
+  // 5b. 030 — Horas que no son de la ficha del tour en foco (turnos copiados de otro tour).
+  const ajenas = foreignTimes(text, ctx.focusFicha ?? null, ctx.customerTexts);
+  if (ajenas.length > 0) return fallo("foreign_schedule", ajenas.map(formatTime).join(", "), text);
 
   // 6. Enlaces que no son del negocio ni de una reunión.
   const permitidos = [...ctx.allowedDomains, ...ctx.meetingHosts].map(dominioLimpio).filter(Boolean);
@@ -383,6 +391,8 @@ export function correctiveNote(rule: OutboundRule): string {
       return "Tu respuesta anterior afirmaba que una persona del equipo ya fue avisada o se pondrá en contacto, pero en este turno no se hizo el traspaso. Si de verdad corresponde pasar la conversación, usa la acción handoff con esa frase en farewell; si no, redáctala de nuevo sin afirmarlo.";
     case "unbacked_amount":
       return "Tu respuesta anterior citaba un monto que no aparece en el conocimiento del negocio. Redáctala de nuevo usando solo montos y porcentajes que estén en la información entregada, o sin cifras.";
+    case "foreign_schedule":
+      return "Tu respuesta anterior daba horarios o turnos que no están en la ficha del tour del que se habla (eran de otro tour). Redáctala de nuevo usando solo los horarios de la ficha de ese tour; si la ficha no menciona un turno, no lo ofrezcas.";
     case "foreign_url":
       return "Tu respuesta anterior incluía un enlace que no pertenece al negocio. Redáctala de nuevo sin enlaces, o solo con los del negocio.";
     case "too_long":
