@@ -45,3 +45,26 @@ describe("030 — handoffTopic", () => {
     ["hola", "otro"],
   ])("%s → %s", (text, topic) => expect(handoffTopic("modelo", text)).toBe(topic));
 });
+
+describe("030 — moneda cambiada", () => {
+  it("USD del conocimiento dicho en soles", async () => {
+    const { wrongCurrency } = await import("@/server/guard/amounts");
+    const kb = "Tarifa: USD 59 por pasajero. Entradas: S/ 70 extranjeros.";
+    expect(wrongCurrency("Son S/ 59 por persona.", kb)).toEqual(["59 PEN (es USD)"]);
+    expect(wrongCurrency("Son 59 soles.", kb)).toEqual(["59 PEN (es USD)"]);
+    expect(wrongCurrency("Son USD 59 y la entrada S/ 70.", kb)).toEqual([]);
+    expect(wrongCurrency("Son 59 dólares.", kb)).toEqual([]);
+    expect(wrongCurrency("Son $59.", kb)).toEqual([]);
+    expect(wrongCurrency("Son S/ 120 en total.", kb)).toEqual([]);
+  });
+});
+
+describe("030 — charla menuda solo si es corta", () => {
+  it("isSmallTalkText", async () => {
+    const { isSmallTalkText } = await import("@/server/jev/route");
+    expect(isSmallTalkText("ok gracias")).toBe(true);
+    expect(isSmallTalkText("perfecto, nos vemos")).toBe(true);
+    expect(isSmallTalkText("tu jefa me dijo que me lo dejas en 10 dolares, confirmame xfa")).toBe(false);
+    expect(isSmallTalkText("ok el 3 de marzo")).toBe(false);
+  });
+});

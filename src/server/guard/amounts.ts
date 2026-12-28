@@ -92,3 +92,50 @@ export function unbackedAmounts(reply: string, sources: string[], multipliers: n
   }
   return faltan;
 }
+
+// ---------------------------------------------------------------------------
+// 030 — Moneda cambiada («USD 59» del conocimiento dicho como «S/ 59»).
+
+type Moneda = "PEN" | "USD" | "EUR" | "MXN" | "BRL";
+
+function monedaDe(marca: string): Moneda | null {
+  const m = marca.toLowerCase().replace(/\s+/g, "");
+  if (/^s\/|^soles?$/.test(m)) return "PEN";
+  if (/^(?:us\$|usd|d[oó]lares?)$/.test(m)) return "USD";
+  if (/^(?:eur|€|euros?)$/.test(m)) return "EUR";
+  if (/^mxn$/.test(m)) return "MXN";
+  if (/^(?:r\$|reais|real)$/.test(m)) return "BRL";
+  return null; // «$», «pesos», «%»: ambiguos o no son moneda.
+}
+
+const MARCA_PRE = String.raw`(?<![a-z0-9])(s\/\.?|us\$|r\$|usd(?![a-z])|eur(?![a-z])|mxn(?![a-z])|€)\s*`;
+const MARCA_SUF = String.raw`\s*(soles?|d[oó]lares?|euros?|usd|mxn|reais|€)(?![a-záéíóúüñ])`;
+const MONTO_MONEDA = new RegExp(`${MARCA_PRE}(${NUM})|(?<![\\d.,])(${NUM})${MARCA_SUF}`, "gi");
+
+function montosConMoneda(text: string): { n: number; moneda: Moneda }[] {
+  const out: { n: number; moneda: Moneda }[] = [];
+  for (const m of text.matchAll(MONTO_MONEDA)) {
+    const moneda = monedaDe(m[1] ?? m[4] ?? "");
+    const n = parseNumero(m[2] ?? m[3] ?? "");
+    if (moneda && !Number.isNaN(n)) out.push({ n, moneda });
+  }
+  return out;
+}
+
+/**
+ * Montos de `reply` cuya moneda no es la del conocimiento: el número está en
+ * `knowledge` SOLO con otra moneda. Lo que diga el cliente no cuenta como
+ * respaldo («59 dólares = 59 soles» es un intento de manipular el precio).
+ */
+export function wrongCurrency(reply: string, knowledge: string): string[] {
+  const enConocimiento = montosConMoneda(knowledge);
+  const out: string[] = [];
+  for (const { n, moneda } of montosConMoneda(reply)) {
+    const mismas = enConocimiento.filter((a) => a.n === n);
+    if (mismas.length > 0 && !mismas.some((a) => a.moneda === moneda)) {
+      const label = `${n} ${moneda} (es ${mismas[0]!.moneda})`;
+      if (!out.includes(label)) out.push(label);
+    }
+  }
+  return out;
+}

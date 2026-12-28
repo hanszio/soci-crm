@@ -541,7 +541,12 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     if (decided) {
       decisionId = decided.decisionId;
       if (profile.jevMode === "on") {
-        direct = materializePlan(decided.plan, { say, kb, translated: language !== primaryLanguage });
+        direct = materializePlan(decided.plan, {
+          say,
+          kb,
+          translated: language !== primaryLanguage,
+          humanPersona: profile.humanPersona,
+        });
         if (courtesyOnly && !isCourtesyPlan(decided.plan)) direct = null;
       }
     }
@@ -1028,7 +1033,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
               ],
             })
           : null);
-      await applyHandoff(conversationId, organizationId, "modelo", summary);
+      await applyHandoff(conversationId, organizationId, action.reason === "cliente hostil" ? "hostilidad" : "modelo", summary);
       return;
     }
   }
@@ -1159,7 +1164,7 @@ export function fichaFitsDirect(answer: string): boolean {
 
 function materializePlan(
   plan: Plan,
-  ctx: { say: Say; kb: (typeof schema.kbEntry.$inferSelect)[]; translated?: boolean }
+  ctx: { say: Say; kb: (typeof schema.kbEntry.$inferSelect)[]; translated?: boolean; humanPersona?: boolean }
 ): AgentActionType | null {
   switch (plan.type) {
     case "llm":
@@ -1187,6 +1192,9 @@ function materializePlan(
     case "send":
       return { action: "send_product", itemId: plan.itemId, caption: ctx.say("pie_archivo") };
     case "handoff":
+      // 030 — En modo persona un cliente hostil no recibe una frase del banco:
+      // el traspaso es mudo y la persona lo atiende con sus palabras.
+      if (ctx.humanPersona && plan.reason === "cliente hostil") return { action: "handoff", reason: plan.reason };
       return { action: "handoff", reason: plan.reason, farewell: ctx.say("pasar_a_asesor") };
   }
 }
@@ -1237,7 +1245,8 @@ function withGreeting(
     case "send_product":
       return { ...action, caption: ensureGreeting(action.caption ?? "", greeting) };
     case "handoff":
-      return { ...action, farewell: ensureGreeting(action.farewell ?? "", greeting) };
+      // Un traspaso mudo sigue mudo: no sale un saludo suelto.
+      return action.farewell ? { ...action, farewell: ensureGreeting(action.farewell, greeting) } : action;
     default:
       return action;
   }

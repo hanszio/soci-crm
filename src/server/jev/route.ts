@@ -67,6 +67,14 @@ export function asksForMeeting(text: string | undefined): boolean {
   return text === undefined ? true : MEETING_WORDS.test(text);
 }
 
+/** 030 — Corto y sin cifras: lo único que puede contestar el banco de charla menuda. */
+const SMALL_TALK_MAX_WORDS = 6;
+export function isSmallTalkText(text: string | undefined): boolean {
+  if (text === undefined) return true;
+  const t = text.trim();
+  return !/\d/.test(t) && t.split(/\s+/).filter(Boolean).length <= SMALL_TALK_MAX_WORDS;
+}
+
 const choice = (a: Answer | undefined): ChoiceAnswer | null => (a?.type === "choice" ? a : null);
 const noul = (a: Answer | undefined): number => (a?.type === "noul" ? (a as NoulAnswer).noul : 0);
 
@@ -130,6 +138,12 @@ export function routeTurn(answers: Record<string, Answer>, ctx: RouteContext): P
   }
 
   // 5. Conversación menuda: lo que más se repite y lo que menos necesita un LLM.
+  // 030 — Solo si el mensaje ES menudo: «confírmame xfa que mi reserva está
+  // confirmada» cae en «confirmación» y un acuse («¡A ti!») sería un desastre.
+  const smallTalk = isSmallTalkText(ctx.lastMessage);
+  if (!smallTalk && (is("saludo", THRESHOLDS.smallTalk) || is("despedida", THRESHOLDS.smallTalk) || is("confirmacion", THRESHOLDS.smallTalk))) {
+    return { type: "llm", reason: `intencion_${intent.choice}_larga` };
+  }
   if (is("saludo", THRESHOLDS.smallTalk)) return { type: "bank", key: "abrir" };
   if (is("despedida", THRESHOLDS.smallTalk)) return { type: "bank", key: "despedida" };
   if (is("confirmacion", THRESHOLDS.smallTalk)) {

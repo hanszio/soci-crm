@@ -210,7 +210,7 @@ async function campaignEdit(message) {
 // ---- 030: aviso de traspaso ----
 
 /** Los temas que piden atención ya: el aviso se queda hasta que lo cierren. */
-const URGENT_TOPICS = ["bot", "descuento", "operaciones", "persona"];
+const URGENT_TOPICS = ["bot", "hostil", "descuento", "operaciones", "persona"];
 
 function notify(message) {
   const text = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);

@@ -133,6 +133,7 @@
   /** 030 — Qué dice el aviso de escritorio según de qué trata el traspaso. */
   const HANDOFF_NOTICE = {
     bot: "pregunta si eres un bot: contéstale tú",
+    hostil: "está molesto: atiéndelo tú",
     descuento: "pide un descuento",
     operaciones: "ya pagó: pasa a operaciones",
     cotizacion: "quiere reservar: prepara la cotización",

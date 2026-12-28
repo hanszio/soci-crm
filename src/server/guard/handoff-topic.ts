@@ -46,7 +46,7 @@ export function asksIfBot(text: string): boolean {
   return n !== null && BOT_QUESTION.some((re) => re.test(n));
 }
 
-export const HANDOFF_TOPICS = ["bot", "descuento", "operaciones", "cotizacion", "persona", "dato", "otro"] as const;
+export const HANDOFF_TOPICS = ["bot", "hostil", "descuento", "operaciones", "cotizacion", "persona", "dato", "otro"] as const;
 export type HandoffTopic = (typeof HANDOFF_TOPICS)[number];
 
 const TOPIC_RULES: readonly [HandoffTopic, RegExp][] = [
@@ -69,6 +69,7 @@ const TOPIC_RULES: readonly [HandoffTopic, RegExp][] = [
 export function handoffTopic(reason: string, text: string): HandoffTopic {
   if (reason === "pregunta_bot") return "bot";
   if (reason === "cliente") return "persona";
+  if (reason === "hostilidad") return "hostil";
   const n = normalizeForIntent(text.slice(0, 4000));
   for (const [topic, re] of TOPIC_RULES) if (re.test(n)) return topic;
   return "otro";

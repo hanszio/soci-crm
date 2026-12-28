@@ -32,6 +32,7 @@ export type HandoffReason =
   | "borrar_datos"
   | "pais_restringido"
   | "relacion"
+  | "hostilidad"
   /** 030 — Preguntó si habla con un bot: contesta la persona, no el agente. */
   | "pregunta_bot";
 

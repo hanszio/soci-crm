@@ -10,7 +10,7 @@
 // «escribirá», «escribira» y «ESCRIBIRÁ» caen en la misma expresión. El texto que se devuelve es
 // siempre el original.
 
-import { headcounts, unbackedAmounts } from "@/server/guard/amounts";
+import { headcounts, unbackedAmounts, wrongCurrency } from "@/server/guard/amounts";
 import { foreignTimes, formatTime, type Ficha } from "@/server/guard/schedule";
 
 export type OutboundRule =
@@ -20,6 +20,7 @@ export type OutboundRule =
   | "claims_handoff"
   | "unbacked_amount"
   | "foreign_schedule"
+  | "wrong_currency"
   | "foreign_url"
   | "too_long";
 
@@ -353,6 +354,10 @@ export function checkOutbound(text: string, ctx: OutboundContext): OutboundResul
   const sinRespaldo = unbackedAmounts(text, [ctx.knowledge, ...ctx.customerTexts], headcounts(ctx.customerTexts));
   if (sinRespaldo.length > 0) return fallo("unbacked_amount", sinRespaldo.join(", "), text);
 
+  // 5a. 030 — El monto del conocimiento dicho en otra moneda.
+  const moneda = wrongCurrency(text, ctx.knowledge);
+  if (moneda.length > 0) return fallo("wrong_currency", moneda.join(", "), text);
+
   // 5b. 030 — Horas que no son de la ficha del tour en foco (turnos copiados de otro tour).
   const ajenas = foreignTimes(text, ctx.focusFicha ?? null, ctx.customerTexts);
   if (ajenas.length > 0) return fallo("foreign_schedule", ajenas.map(formatTime).join(", "), text);
@@ -393,6 +398,8 @@ export function correctiveNote(rule: OutboundRule): string {
       return "Tu respuesta anterior citaba un monto que no aparece en el conocimiento del negocio. Redáctala de nuevo usando solo montos y porcentajes que estén en la información entregada, o sin cifras.";
     case "foreign_schedule":
       return "Tu respuesta anterior daba horarios o turnos que no están en la ficha del tour del que se habla (eran de otro tour). Redáctala de nuevo usando solo los horarios de la ficha de ese tour; si la ficha no menciona un turno, no lo ofrezcas.";
+    case "wrong_currency":
+      return "Tu respuesta anterior daba un precio en otra moneda que la del conocimiento del negocio. Redáctala de nuevo con el monto y la moneda tal como están en la información entregada; no conviertas ni aceptes equivalencias que proponga el cliente.";
     case "foreign_url":
       return "Tu respuesta anterior incluía un enlace que no pertenece al negocio. Redáctala de nuevo sin enlaces, o solo con los del negocio.";
     case "too_long":
