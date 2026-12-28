@@ -37,6 +37,8 @@ import { loadSay } from "@/server/replies/bank";
 import { sendText } from "@/server/inbox/send";
 import { getDefaultBrand } from "@/server/brands";
 import { houseBeforeActivity, noteHouseArrival } from "@/server/contacts/house-profile";
+import { brandTransport } from "@/server/waweb/transport";
+import { decideRelation } from "@/lib/relations";
 
 /** Tipos de contenido soportados; el resto se ignora sin error. */
 const SUPPORTED_TYPES = new Set([
@@ -191,6 +193,10 @@ export async function getOrCreateConversation(
   opts?: { channel?: Channel; threadRef?: string | null }
 ) {
   const db = getDb();
+  const channel = opts?.channel ?? "whatsapp";
+  // 028: por WhatsApp Web el número es el de una persona; el automático nace
+  // apagado y se enciende chat por chat.
+  const webBrand = channel === "whatsapp" && (await brandTransport(organizationId, brandId)) === "web";
   const inserted = await db
     .insert(schema.conversation)
     .values({
@@ -198,7 +204,8 @@ export async function getOrCreateConversation(
       organizationId,
       brandId,
       contactId,
-      channel: opts?.channel ?? "whatsapp",
+      ...(webBrand ? { aiEnabled: false } : {}),
+      channel,
       channelThreadRef: opts?.threadRef ?? null,
     })
     .onConflictDoNothing({
@@ -344,22 +351,50 @@ async function ingestManualEcho(
   brandId: string,
   echo: WebhookMessage
 ): Promise<void> {
-  const db = getDb();
   const identity = normalizeMx(echo.to!);
-
-  const { contact } = await getOrCreateContactByIdentity(organizationId, {
-    identity,
-    phone: identity,
-    waUserId: null,
-    profileName: null,
-  });
-  const conversation = await getOrCreateConversation(
+  await recordManualOutbound({
     organizationId,
-    contact.id,
-    brandId
-  );
+    brandId,
+    identity: { identity, phone: identity, waUserId: null, profileName: null },
+    waMessageId: echo.id,
+    type: echo.type,
+    text: echo.text?.body ?? null,
+    timestamp: echo.timestamp,
+    media: mediaInputFrom(echo),
+  });
+}
 
-  const waTimestamp = toDate(echo.timestamp);
+/**
+ * Un mensaje que el negocio mandó por fuera de Soci: a mano desde el teléfono
+ * (echo de coexistence, 008) o desde WhatsApp Web (028). Se registra como
+ * saliente y, salvo `pause: false`, pausa la IA de esa conversación (decisión
+ * del dueño 2026-08-04). JAMÁS toca la ventana de 24 h ni dispara al agente.
+ * Devuelve false si ya estaba registrado (mismo `wa_message_id`).
+ */
+export async function recordManualOutbound(input: {
+  organizationId: string;
+  brandId: string;
+  identity: ResolvedIdentity;
+  waMessageId: string;
+  type: string;
+  text: string | null;
+  timestamp: string;
+  media?: MediaInput | null;
+  /** 014/028: hilo en la plataforma (el chat de WhatsApp Web). */
+  threadRef?: string | null;
+  /** 028: `operator` para los envíos de una campaña, que no pausan la IA. */
+  origin?: "manual" | "operator";
+  pause?: boolean;
+}): Promise<boolean> {
+  const db = getDb();
+  const { organizationId } = input;
+
+  const { contact } = await getOrCreateContactByIdentity(organizationId, input.identity);
+  const conversation = await getOrCreateConversation(organizationId, contact.id, input.brandId, {
+    threadRef: input.threadRef ?? null,
+  });
+
+  const waTimestamp = toDate(input.timestamp);
 
   // Idempotencia dura: los mensajes ya registrados (o echoes repetidos) no
   // duplican efectos — mismo wa_message_id → sin inserción ni handoff extra.
@@ -369,22 +404,21 @@ async function ingestManualEcho(
       id: newId("message"),
       organizationId,
       conversationId: conversation.id,
-      waMessageId: echo.id,
+      waMessageId: input.waMessageId,
       direction: "out",
-      type: echo.type,
-      text: echo.text?.body ?? null,
+      type: input.type,
+      text: input.text,
       status: "sent",
-      origin: "manual",
+      origin: input.origin ?? "manual",
       waTimestamp,
     })
     .onConflictDoNothing({ target: [schema.message.waMessageId] })
     .returning();
   const message = inserted[0];
-  if (!message) return; // duplicado
+  if (!message) return false; // duplicado
 
-  const mediaInput = mediaInputFrom(echo);
-  const asset = mediaInput
-    ? await attachMediaAsset(organizationId, message.id, mediaInput)
+  const asset = input.media
+    ? await attachMediaAsset(organizationId, message.id, input.media)
     : null;
 
   // Solo lastMessageAt: un mensaje del negocio NUNCA abre la ventana de 24 h.
@@ -393,26 +427,28 @@ async function ingestManualEcho(
     .set({ lastMessageAt: waTimestamp, updatedAt: new Date() })
     .where(eq(schema.conversation.id, conversation.id));
 
-  // Pausa automática de la IA, idempotente y atómica (solo si no hay handoff).
-  const paused = await db
-    .update(schema.conversation)
-    .set({
-      aiEnabled: false,
-      handoffAt: new Date(),
-      handoffReason: "manual_reply",
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(schema.conversation.id, conversation.id),
-        sql`${schema.conversation.handoffAt} is null`
+  if (input.pause !== false) {
+    // Pausa automática de la IA, idempotente y atómica (solo si no hay handoff).
+    const paused = await db
+      .update(schema.conversation)
+      .set({
+        aiEnabled: false,
+        handoffAt: new Date(),
+        handoffReason: "manual_reply",
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(schema.conversation.id, conversation.id),
+          sql`${schema.conversation.handoffAt} is null`
+        )
       )
-    )
-    .returning();
-  if (paused[0]) {
-    console.log(
-      `[webhook] respuesta manual del dueño en ${conversation.id} — IA pausada (manual_reply)`
-    );
+      .returning();
+    if (paused[0]) {
+      console.log(
+        `[ingest] respuesta manual del dueño en ${conversation.id} — IA pausada (manual_reply)`
+      );
+    }
   }
 
   publish(organizationId, {
@@ -426,6 +462,7 @@ async function ingestManualEcho(
     type: "conversation.updated",
     data: { conversation: { id: conversation.id } },
   });
+  return true;
 }
 
 /** 026 — Un mensaje del historial de la app, ya traducido por la coexistencia. */
@@ -581,7 +618,7 @@ export async function ingestInboundMessage(input: {
   threadRef?: string | null;
   /** 016: origen del anuncio, si el mensaje vino de uno. */
   referral?: WebhookReferral | null;
-}): Promise<void> {
+}): Promise<boolean> {
   const db = getDb();
   const { organizationId } = input;
 
@@ -629,7 +666,7 @@ export async function ingestInboundMessage(input: {
     .onConflictDoNothing({ target: [schema.message.waMessageId] })
     .returning();
   const message = inserted[0];
-  if (!message) return; // duplicado
+  if (!message) return false; // duplicado
 
   const asset = input.media
     ? await attachMediaAsset(organizationId, message.id, input.media)
@@ -685,9 +722,74 @@ export async function ingestInboundMessage(input: {
   } catch (err) {
     console.error("[guard] reglas de entrada fallaron:", err instanceof Error ? err.name : "error");
   }
-  if (!runTurn) return;
+  if (!runTurn) return true;
+
+  // 028 — La etiqueta de relación decide si el agente conversa: a un
+  // bloqueado no se le contesta, un conflicto o un amigo pasan a una persona,
+  // un postulante recibe la respuesta fija. Después de las reglas de 020 (baja, borrado) y antes del LLM.
+  if (contact.relation) {
+    const handled = await applyRelation({
+      organizationId,
+      contact,
+      conversationId: conversation.id,
+      text: input.text,
+    }).catch((err) => {
+      console.error("[relacion] falló:", err instanceof Error ? err.name : "error");
+      return false;
+    });
+    if (handled) return true;
+  }
 
   await maybeRunAgentTurn(conversation.id);
+  return true;
+}
+
+/** 028 — Ejecuta lo que pide la etiqueta de relación. true = el turno ya quedó resuelto (sin agente). */
+async function applyRelation(input: {
+  organizationId: string;
+  contact: typeof schema.contact.$inferSelect;
+  conversationId: string;
+  text: string | null;
+}): Promise<boolean> {
+  const db = getDb();
+  const [conv] = await db
+    .select({ aiEnabled: schema.conversation.aiEnabled, handoffAt: schema.conversation.handoffAt })
+    .from(schema.conversation)
+    .where(eq(schema.conversation.id, input.conversationId))
+    .limit(1);
+  const [replied] = await db
+    .select({ id: schema.message.id })
+    .from(schema.message)
+    .where(
+      scoped(
+        schema.message.organizationId,
+        input.organizationId,
+        eq(schema.message.conversationId, input.conversationId),
+        eq(schema.message.aiGenerated, true)
+      )
+    )
+    .limit(1);
+  const decision = decideRelation(input.contact.relation, input.text, { alreadyReplied: Boolean(replied) });
+  switch (decision.kind) {
+    case "turn":
+      return false;
+    case "silent":
+      return true;
+    case "handoff":
+      if (!conv?.handoffAt) await applyHandoff(input.conversationId, input.organizationId, "relacion");
+      return true;
+    case "fixed":
+      // Con el automático apagado o con una persona a cargo, tampoco el texto fijo.
+      if (conv?.aiEnabled && !conv.handoffAt) {
+        await sendText({
+          conversationId: input.conversationId,
+          organizationId: input.organizationId,
+          text: decision.text,
+          aiGenerated: true,
+        });
+      }
+      return true;
+  }
 }
 
 /**

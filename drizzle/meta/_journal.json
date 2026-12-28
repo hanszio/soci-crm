@@ -190,6 +190,76 @@
       "when": 1796640046457,
       "tag": "0026_coexistencia",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796766859267,
+      "tag": "0027_pin_numero_nuevo",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797566376959,
+      "tag": "0028_file_pasajero",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797570717247,
+      "tag": "0029_agente_calidez",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797611040152,
+      "tag": "0030_leads_formulario",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797892254774,
+      "tag": "0031_waweb_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797981884852,
+      "tag": "0032_waweb_campaigns",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797984842913,
+      "tag": "0033_waweb_license",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798091048945,
+      "tag": "0034_waweb_canal",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798130731749,
+      "tag": "0035_asistente_mcp",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798490684414,
+      "tag": "0036_persona_reporte",
+      "breakpoints": true
     }
   ]
 }

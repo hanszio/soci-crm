@@ -86,7 +86,17 @@ export async function GET(req: Request, ctx: Ctx) {
   const unauthorized = requireToken(req);
   if (unauthorized) return unauthorized;
 
-  // GET /calendars/{id} — la prueba de conexión.
+  // GET /calendars/{id}/events — la prueba de conexión (lista de eventos:
+  // la respuesta real trae el `summary` del calendario).
+  if (path[0] === "calendars" && path[2] === "events" && path.length === 3) {
+    return Response.json({
+      kind: "calendar#events",
+      summary: "Calendario de prueba",
+      items: [],
+    });
+  }
+
+  // GET /calendars/{id} — se conserva por compatibilidad con pruebas viejas.
   if (path[0] === "calendars" && path.length === 2) {
     return Response.json({ id: path[1], summary: "Calendario de prueba" });
   }

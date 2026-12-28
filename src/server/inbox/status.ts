@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { describeSendError } from "@/lib/meta/send-errors";
+import { applyHandoff } from "@/server/ai/handoff";
 import { publish } from "@/server/events/bus";
 import type { WebhookStatus } from "@/server/inbox/webhook";
 
@@ -69,4 +70,36 @@ export async function applyStatusUpdate(
       error,
     },
   });
+
+  if (next === "failed" && failure?.code === COUNTRY_RESTRICTED) {
+    await pauseForRestrictedCountry(organizationId, msg.conversationId);
+  }
+}
+
+/**
+ * Meta 130497: la cuenta no puede escribir a usuarios de ese país (Brasil e
+ * Indonesia, mientras la cuenta es nueva). Seguir intentando solo acumula
+ * mensajes que nunca llegan y el cliente queda sin respuesta: la IA se pausa
+ * y la conversación pasa al equipo, que lo contacta por otro medio.
+ */
+export const COUNTRY_RESTRICTED = 130497;
+
+async function pauseForRestrictedCountry(
+  organizationId: string,
+  conversationId: string
+): Promise<void> {
+  const rows = await getDb()
+    .select({ handoffAt: schema.conversation.handoffAt })
+    .from(schema.conversation)
+    .where(
+      and(
+        eq(schema.conversation.organizationId, organizationId),
+        eq(schema.conversation.id, conversationId)
+      )
+    )
+    .limit(1);
+  const conv = rows[0];
+  // Ya en manos del equipo: no se pisa el motivo con el que llegó ahí.
+  if (!conv || conv.handoffAt) return;
+  await applyHandoff(conversationId, organizationId, "pais_restringido");
 }

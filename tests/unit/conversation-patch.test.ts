@@ -32,6 +32,8 @@ describe("PATCH de conversación — «No es publicidad» (020)", () => {
       updatedAt: NOW,
       handoffAt: null,
       handoffReason: null,
+      // 030: el reporte del traspaso se va con él.
+      handoffSummary: null,
       aiEnabled: true,
     });
   });

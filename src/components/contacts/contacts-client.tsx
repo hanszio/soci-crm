@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -9,6 +9,7 @@ import {
   MessageSquareText,
   Search,
   Send,
+  Upload,
   UserPlus,
 } from "lucide-react";
 import type { ContactDto } from "@/lib/types";
@@ -22,19 +23,40 @@ import { SOURCE_LABELS } from "@/server/contact-source";
 import { priorityRank } from "@/server/leads/priority";
 import { PriorityBadge } from "@/components/pipeline/priority-picker";
 import { NewContactDialog } from "./new-contact-dialog";
+import { BrandFilter, useBrandFilter, useBrands } from "@/components/brand-picker";
+import { NationalityFilter, useNationalityFilter } from "@/components/nationality-filter";
+import { TagChips, TagFilter, useTagFilter } from "@/components/tag-filter";
+import { countryFlag, countryName } from "@/lib/countries";
 import { StartConversation } from "./start-conversation";
+import { useCachedJson } from "@/lib/client-cache";
+
+type ContactsPage = {
+  contacts: ContactDto[];
+  nationalities?: Record<string, number>;
+  /** 027: cuántos contactos hay con cada etiqueta (sin aplicar el filtro de etiquetas). */
+  tags?: Record<string, number>;
+};
 
 export function ContactsClient() {
   const router = useRouter();
-  const [contacts, setContacts] = useState<ContactDto[]>([]);
   const [query, setQuery] = useState("");
+  // La búsqueda espera 250 ms a que se deje de teclear; los demás filtros
+  // piden al instante.
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const [stage, setStage] = useState("all");
-  const [stages, setStages] = useState<string[]>([]);
   const [showArchived, setShowArchived] = useState(false);
   const [editing, setEditing] = useState<ContactDto | null>(null);
   const [creando, setCreando] = useState(false);
   const [escribiendo, setEscribiendo] = useState<ContactDto | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // 024 — Filtros de marca y nacionalidad, compartidos con las otras pantallas.
+  const { brands, multi } = useBrands();
+  const brandFilter = useBrandFilter(brands);
+  const natFilter = useNationalityFilter();
+  const brandKey = brandFilter.selected.join(",");
+  const natKey = natFilter.selected.join(",");
+  const tagFilter = useTagFilter();
+  const tagKey = tagFilter.selected.join(",");
 
   // Mismo rescate que en la Bandeja: lo tecleado antes de que hidrate el JS
   // se perdía en silencio. Ver conversation-list.tsx.
@@ -43,37 +65,51 @@ export function ContactsClient() {
     if (typed) setQuery(typed);
   }, []);
 
-  useEffect(() => {
-    void (async () => {
-      const res = await fetch("/api/pipeline/stages").catch(() => null);
-      if (!res?.ok) return;
-      const data = (await res.json()) as { stages: { name: string }[] };
-      setStages(data.stages.map((s) => s.name));
-    })();
-  }, []);
-
-  const refetch = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (query.trim()) params.set("q", query.trim());
-    if (stage !== "all") params.set("stage", stage);
-    if (showArchived) params.set("archived", "true");
-    const res = await fetch(`/api/contacts?${params}`).catch(() => null);
-    if (!res?.ok) return;
-    const data = (await res.json()) as { contacts: ContactDto[] };
-    // A quién llamar primero: alta arriba, sin prioridad al final. El orden lo
-    // decide esta lista, no el servidor, porque es una preferencia de trabajo y
-    // no un dato del contacto.
-    setContacts(
-      [...data.contacts].sort(
-        (a, b) => priorityRank(a.priority ?? null) - priorityRank(b.priority ?? null)
-      )
-    );
-  }, [query, stage, showArchived]);
+  const { data: stagesData } = useCachedJson<{ stages: { name: string }[] }>(
+    "/api/pipeline/stages"
+  );
+  const stages = useMemo(
+    () => stagesData?.stages.map((s) => s.name) ?? [],
+    [stagesData]
+  );
 
   useEffect(() => {
-    const t = setTimeout(() => void refetch(), 250);
+    const t = setTimeout(() => setDebouncedQuery(query), 250);
     return () => clearTimeout(t);
-  }, [refetch]);
+  }, [query]);
+
+  // Cada combinación de filtros es su propia entrada en la caché del navegador.
+  const params = new URLSearchParams();
+  if (debouncedQuery.trim()) params.set("q", debouncedQuery.trim());
+  if (stage !== "all") params.set("stage", stage);
+  if (showArchived) params.set("archived", "true");
+  if (brandKey) params.set("brands", brandKey);
+  if (natKey) params.set("nationality", natKey);
+  if (tagKey) params.set("tags", tagKey);
+  const { data: fresh, refresh: refetch } = useCachedJson<ContactsPage>(
+    `/api/contacts?${params}`
+  );
+  // Mientras llega una combinación nueva de filtros se sigue viendo la lista
+  // anterior, como antes de la caché, en vez de un "Sin resultados" fugaz.
+  const [shown, setShown] = useState<ContactsPage | undefined>(fresh);
+  if (fresh && fresh !== shown) setShown(fresh);
+  const page = fresh ?? shown;
+
+  const natCounts = useMemo(
+    () => new Map(Object.entries(page?.nationalities ?? {})),
+    [page]
+  );
+  const tagCounts = useMemo(() => new Map(Object.entries(page?.tags ?? {})), [page]);
+  // A quién llamar primero: alta arriba, sin prioridad al final. El orden lo
+  // decide esta lista, no el servidor, porque es una preferencia de trabajo y
+  // no un dato del contacto.
+  const contacts = useMemo(
+    () =>
+      [...(page?.contacts ?? [])].sort(
+        (a, b) => priorityRank(a.priority ?? null) - priorityRank(b.priority ?? null)
+      ),
+    [page]
+  );
 
   async function patch(id: string, body: Record<string, unknown>) {
     await fetch(`/api/contacts/${id}`, {
@@ -93,6 +129,12 @@ export function ContactsClient() {
             <UserPlus className="mr-1.5 h-4 w-4" strokeWidth={1.8} />
             Nuevo contacto
           </Button>
+          <Link href="/contacts/import">
+            <Button size="sm" variant="outline">
+              <Upload className="mr-1.5 h-4 w-4" strokeWidth={1.8} />
+              Importar leads
+            </Button>
+          </Link>
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -132,18 +174,36 @@ export function ContactsClient() {
           </div>
         </div>
       </header>
+      <div className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2.5 sm:px-6">
+        {multi && brands && (
+          <BrandFilter brands={brands} selected={brandFilter.selected} onToggle={brandFilter.toggle} />
+        )}
+        <NationalityFilter
+          counts={natCounts}
+          selected={natFilter.selected}
+          onToggle={natFilter.toggle}
+          onClear={natFilter.clear}
+        />
+        <TagFilter
+          counts={tagCounts}
+          selected={tagFilter.selected}
+          onToggle={tagFilter.toggle}
+          onClear={tagFilter.clear}
+        />
+      </div>
 
       <div className="flex-1 overflow-y-auto p-4 sm:p-6">
         {contacts.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-            {query.trim() || stage !== "all" ? (
+            {query.trim() || stage !== "all" || natKey || brandKey || tagKey ? (
               <>
                 <p className="text-sm font-medium">Sin resultados</p>
                 <p className="max-w-sm text-xs text-muted-foreground">
                   Nadie coincide con
                   {query.trim() ? ` «${query.trim()}»` : ""}
                   {query.trim() && stage !== "all" ? " en" : ""}
-                  {stage !== "all" ? ` la etapa «${stage}»` : ""}.
+                  {stage !== "all" ? ` la etapa «${stage}»` : ""}
+                  {natKey || brandKey || tagKey ? " con los filtros elegidos" : ""}.
                 </p>
               </>
             ) : (
@@ -168,9 +228,14 @@ export function ContactsClient() {
                     renglón en el teléfono en vez de exprimir el nombre. */}
                 <div className="min-w-[60%] flex-1 sm:min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="truncate text-sm font-medium">
+                    <Link href={`/contacts/${c.id}`} className="truncate text-sm font-medium hover:underline">
                       {c.name}
-                    </span>
+                    </Link>
+                    {c.traveller?.nationality && (
+                      <span className="text-xs" title={countryName(c.traveller.nationality)}>
+                        {countryFlag(c.traveller.nationality)}
+                      </span>
+                    )}
                     {c.priority && <PriorityBadge value={c.priority} />}
                     {c.stageName && (
                       <Badge variant="outline">{c.stageName}</Badge>
@@ -178,6 +243,7 @@ export function ContactsClient() {
                     {c.archivedAt && (
                       <Badge variant="secondary">Archivado</Badge>
                     )}
+                    <TagChips tags={c.tags} />
                     {/* Solo la fuente que alguien capturó: presentar una
                         deducción como dato la volvería un número inventado en
                         cuanto se cuente por fuente. */}

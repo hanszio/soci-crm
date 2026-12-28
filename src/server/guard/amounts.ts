@@ -58,11 +58,31 @@ function allNumbers(text: string): number[] {
   return out;
 }
 
-/** Montos de `reply` que no aparecen en ninguna de las `sources`. Compara números, no cadenas. */
-export function unbackedAmounts(reply: string, sources: string[]): number[] {
+/** Cuántos dijo el cliente que son: números chicos sin marca de sus mensajes («somos 2»). */
+export function headcounts(customerTexts: string[]): number[] {
+  const out = new Set<number>();
+  for (const t of customerTexts) {
+    for (const m of t.matchAll(/(?<![\d.,:\/])(\d{1,2})(?![\d.,:\/])/g)) {
+      const n = Number(m[1]);
+      if (n >= 2 && n <= 30) out.add(n);
+    }
+  }
+  return [...out];
+}
+
+/**
+ * Montos de `reply` que no aparecen en ninguna de las `sources`. Compara números, no cadenas.
+ * 030 — Un total del grupo (precio con moneda × cuántos dijo el cliente) también tiene respaldo:
+ * la guía de turismo pide darlo.
+ */
+export function unbackedAmounts(reply: string, sources: string[], multipliers: number[] = []): number[] {
   const respaldo = new Set<number>();
   for (const s of sources) {
-    for (const n of extractAmounts(s)) respaldo.add(n);
+    const montos = extractAmounts(s);
+    for (const n of montos) {
+      respaldo.add(n);
+      for (const k of multipliers) respaldo.add(Math.round(n * k * 100) / 100);
+    }
     // En una ficha de precios el monto suele ir sin marca («Plan básico: 1500»).
     for (const n of allNumbers(s)) respaldo.add(n);
   }

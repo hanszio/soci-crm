@@ -36,7 +36,7 @@ async function errorMessage(res: Response | null, fallback: string) {
   return data?.error?.message ?? fallback;
 }
 
-export function BrandsClient() {
+export function BrandsClient({ waweb = false }: { waweb?: boolean }) {
   const { brands, reload } = useBrands();
   const [numbers, setNumbers] = useState<NumberInfo[]>([]);
   /** Id de la marca en edición, "new" para el alta, o null. */
@@ -99,7 +99,7 @@ export function BrandsClient() {
       {brands.map((b) => {
         if (editing === b.id) {
           return (
-            <BrandForm key={b.id} brand={b} onDone={done} onCancel={() => setEditing(null)} />
+            <BrandForm key={b.id} brand={b} waweb={waweb} onDone={done} onCancel={() => setEditing(null)} />
           );
         }
         const number = numbers.find((n) => n.brandId === b.id)?.connection;
@@ -122,9 +122,10 @@ export function BrandsClient() {
                     </Badge>
                     {number.displayPhoneNumber ?? number.phoneNumberId}
                   </>
-                ) : (
+                ) : b.whatsappTransport === "web" ? null : (
                   <Badge variant="secondary">Sin número</Badge>
                 )}
+                {b.whatsappTransport === "web" && <Badge variant="secondary">WhatsApp Web</Badge>}
               </p>
             </div>
             <Link
@@ -254,14 +255,17 @@ function HouseRecognitionCard() {
 }
 
 function BrandForm({
+  waweb = false,
   brand,
   onDone,
   onCancel,
 }: {
   brand: BrandDto | null;
+  waweb?: boolean;
   onDone: () => void;
   onCancel: () => void;
 }) {
+  const [transport, setTransport] = useState<"api" | "web">(brand?.whatsappTransport ?? "api");
   const [name, setName] = useState(brand?.name ?? "");
   const [color, setColor] = useState(brand?.color ?? "");
   const [logo, setLogo] = useState(brand?.logo ?? "");
@@ -286,6 +290,7 @@ function BrandForm({
         address: address.trim() || null,
         timezone: timezone.trim(),
         businessHours: Object.keys(hours).length > 0 ? hours : null,
+        ...(brand && waweb ? { whatsappTransport: transport } : {}),
       }),
     }).catch(() => null);
     setSaving(false);
@@ -366,6 +371,25 @@ function BrandForm({
             onChange={(e) => setTimezone(e.target.value)}
           />
         </div>
+        {brand && waweb && (
+          <div className="space-y-1.5">
+            <Label htmlFor="brand-transport">WhatsApp de la marca</Label>
+            <select
+              id="brand-transport"
+              value={transport}
+              onChange={(e) => setTransport(e.target.value === "web" ? "web" : "api")}
+              className="h-9 w-full rounded-sm border border-border bg-background px-2 text-sm"
+            >
+              <option value="api">API de Meta (número conectado)</option>
+              <option value="web">WhatsApp Web (la extensión)</option>
+            </select>
+            <p className="text-xs text-muted-foreground">
+              {transport === "web"
+                ? "Lo que respondas aquí o el agente lo envía la extensión desde WhatsApp Web; necesita una pestaña de WhatsApp Web abierta con la extensión. El automático queda apagado en todas las conversaciones: enciéndelo chat por chat."
+                : "Los mensajes salen por el número conectado a la API de WhatsApp."}
+            </p>
+          </div>
+        )}
         <div className="space-y-3">
           <p className="text-sm font-medium">Horario de atención</p>
           <WeeklyHoursEditor value={hours} onChange={setHours} />

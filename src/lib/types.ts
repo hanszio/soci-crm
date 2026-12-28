@@ -9,6 +9,8 @@ export type BrandRefDto = {
   /** Hex del acento; null ⇒ el acento de la empresa. */
   color: string | null;
   logo: string | null;
+  /** 028: `web` = la marca atiende por la extensión de WhatsApp Web. Ausente = `api`. */
+  transport?: "api" | "web";
 };
 
 /**
@@ -69,6 +71,12 @@ export type ConversationDto = {
     phone: string | null;
     /** 020: ISO de cuando pidió no recibir mensajes (baja), o null. */
     optedOutAt: string | null;
+    /** 024: nacionalidad ISO del File del pasajero. */
+    nationality?: string | null;
+    /** 027: etiquetas del contacto. */
+    tags?: string[];
+    /** 028: etiqueta de relación (cliente_amigo, proveedor…), o null. */
+    relation?: string | null;
   };
   stageName: string | null;
   /** 020: ISO de cuando las reglas la marcaron como publicidad, o null. */
@@ -78,13 +86,23 @@ export type ConversationDto = {
   aiEnabled: boolean;
   handoffAt: string | null;
   handoffReason: string | null;
+  /** 030 — Reporte para quien sigue tras el traspaso. */
+  handoffSummary?: string | null;
   lastInboundAt: string | null;
   lastMessageAt: string | null;
   unreadCount: number;
   windowOpen: boolean;
   windowRemainingMs: number;
   preview: string | null;
+  /** Qué hace el agente ahora mismo (en vivo por SSE `agent.activity`). */
+  agentActivity: AgentActivityDto;
 };
+
+/** Esperando su turno (retraso humano), pensando, o nada. */
+export type AgentActivityDto =
+  | { state: "idle" }
+  | { state: "waiting"; until: string }
+  | { state: "thinking"; since: string };
 
 /** 008 — Adjunto de un mensaje, para previsualización en el hilo. */
 export type MessageMediaDto = {
@@ -175,6 +193,54 @@ export type ContactDto = {
   priority?: PriorityValue | null;
   /** Lo que se sabe del lead. `{}` mientras nadie haya calificado. */
   ficha?: FichaDto;
+  /** 024 — Datos del titular del File del pasajero. */
+  traveller?: TravellerDto;
+  /** 027 — Etiquetas en minúsculas (`formulario`, `seguimiento`…). */
+  tags?: string[];
+  /** 028 — Etiqueta de relación, o null. */
+  relation?: string | null;
+  /** 029 — El asistente personal le escribe sin pedir confirmación. */
+  assistantDirect?: boolean;
+  /** 027 — ISO de la baja de correo, o null. */
+  emailOptedOutAt?: string | null;
+};
+
+/** 024 — Titular del File del pasajero. */
+export type TravellerDto = {
+  treatment: "sr" | "sra" | "srta" | "dr" | "dra" | null;
+  firstName: string | null;
+  lastName: string | null;
+  /** ISO 3166-1 alfa-2. */
+  nationality: string | null;
+  nationalitySource: "cliente" | "manual" | "telefono" | null;
+  email: string | null;
+  preferredLanguage: "es" | "en" | "pt" | null;
+  extra: { dieta?: string; alergias?: string; condicionFisica?: string; preferencias?: string };
+  /** Campos que escribió una persona (la IA no los pisa). */
+  manualFields: string[];
+};
+
+/** 024 — Un viaje del File. */
+export type TripDto = {
+  id: string;
+  brand: { id: string; name: string; color: string | null } | null;
+  leadId: string | null;
+  title: string | null;
+  startDate: string;
+  endDate: string | null;
+  pax: number | null;
+  amountCents?: number | null;
+  currency?: string | null;
+  status: "confirmado" | "realizado" | "cancelado";
+  details: Record<string, unknown> | null;
+};
+
+/** 024 — Un hito del historial del File. */
+export type FileEventDto = {
+  at: string;
+  kind: "contacto" | "conversacion" | "etapa" | "cita" | "viaje" | "anuncio";
+  text: string;
+  brand?: { id: string; name: string; color: string | null } | null;
 };
 
 /* ============================================================

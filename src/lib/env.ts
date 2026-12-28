@@ -20,6 +20,12 @@ const envSchema = z.object({
     }),
   META_WEBHOOK_VERIFY_TOKEN: z.string().min(8),
   META_APP_SECRET: z.string().optional(),
+  /**
+   * Secretos de otras apps de Meta cuyos webhooks de WhatsApp también se
+   * aceptan, separados por coma. Caso: un negocio con su propia app de Meta
+   * (modo directo) apunta su webhook a esta instancia y firma con SU secreto.
+   */
+  META_EXTRA_APP_SECRETS: z.string().optional(),
   META_GRAPH_API_VERSION: z.string().default("v25.0"),
   META_GRAPH_BASE_URL: z.string().url().default("https://graph.facebook.com"),
   OPENROUTER_API_TOKEN: z.string().optional(),
@@ -27,8 +33,8 @@ const envSchema = z.object({
   OPENROUTER_MODEL: z.string().optional(),
   OPENROUTER_JUDGE_MODEL: z.string().optional(),
   // T1.1 — proveedores de IA por Vercel AI SDK. Modelo en formato
-  // `proveedor/modelo` (anthropic/claude-sonnet-4-5, openai/gpt-5-mini,
-  // google/gemini-2.5-flash, openrouter/anthropic/claude-sonnet-4.5,
+  // `proveedor/modelo` (anthropic/claude-sonnet-5-6, openai/gpt-5-mini,
+  // google/gemini-2.5-flash, openrouter/anthropic/claude-sonnet-5.6,
   // compat/llama-3.3-70b-versatile). Sin AI_MODEL se deriva de OPENROUTER_*.
   AI_MODEL: z.string().optional(),
   AI_JUDGE_MODEL: z.string().optional(),
@@ -55,11 +61,25 @@ const envSchema = z.object({
   // 015: motor de agenda. Apagado por defecto — sin el, toda la superficie de
   // agenda responde 404 y la UI no la menciona. Ej.: AGENDA=on
   AGENDA: z.string().optional(),
+  // Extension de Chrome para WhatsApp Web. Apagada por defecto: sin ella su
+  // superficie responde 404. Ej.: WA_WEB_EXT=on
+  WA_WEB_EXT: z.string().optional(),
+  // 029 — Asistente personal por MCP (Hermes, Claude…) sobre los chats de
+  // WhatsApp Web. Requiere WA_WEB_EXT. Apagado: /api/waweb/asistente da 404.
+  ASISTENTE_MCP: z.string().optional(),
   // 016: atribucion de anuncios y reporte a la Conversions API de Meta.
   // Apagada por defecto: sin ella no se captura de que anuncio vino una
   // conversacion, no se le reporta nada a Meta y la superficie da 404.
   // Ej.: ATRIBUCION=on
   ATRIBUCION: z.string().optional(),
+  // 027: correo de bienvenida a los leads de formulario (SMTP por marca,
+  // credenciales cifradas en Ajustes → Correo). Apagado por defecto: sin el,
+  // la importacion de leads solo hace WhatsApp y la superficie da 404.
+  // Ej.: EMAIL=on
+  EMAIL: z.string().optional(),
+  // 027: solo desarrollo, con WA_MOCK_ENABLED=true: los correos van a un
+  // outbox en memoria (GET /api/dev/email-mock) en vez de al SMTP.
+  EMAIL_MOCK: z.string().optional(),
   // 026: alta con Embedded Signup de un número que ya usa la app WhatsApp
   // Business. Apagada por defecto: sin ella la ruta responde 404 y la pantalla
   // no cambia. Necesita además META_APP_SECRET. Ej.: WA_EMBEDDED_SIGNUP=on
@@ -83,6 +103,9 @@ const envSchema = z.object({
   // 022: una respuesta larga sale en 1 a 3 mensajes con pausa entre ellos.
   // Solo actúa con AGENT_DELAY_MODE=human; `off` la envía siempre entera.
   AGENT_BUBBLES: z.enum(["on", "off"]).default("on"),
+  // Aviso «un momento» si la respuesta tarda más que esto desde el mensaje del
+  // cliente (ms). 0 = apagado.
+  AGENT_HOLD_AFTER_MS: z.coerce.number().int().min(0).default(12000),
   AGENT_JOB_POLL_MS: z.coerce.number().int().min(250).default(2000),
   // 018 — Jev (TypeSafe): decisor rápido del turno. Conector opcional: sin la
   // bandera o sin clave no existe. Cada negocio elige off | shadow | on.

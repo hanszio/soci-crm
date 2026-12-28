@@ -14,6 +14,25 @@ export function aiMockCompletion(messages: InMessage[]): string {
   const lastUser =
     [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
 
+  // 024 — File del pasajero: el cliente dice de dónde es (o el modelo manda
+  // basura en `traveller`, que no debe tumbar el turno).
+  const file = lastUser.toLowerCase().match(/\bfile-(brasil|raro)\b/);
+  if (file && !system.includes(JUDGE_MARKER)) {
+    return JSON.stringify(
+      file[1] === "brasil"
+        ? {
+            action: "reply",
+            text: "¡Qué bueno, Sr. José! Anotado: viajan desde Brasil.",
+            traveller: { treatment: "Sr.", firstName: "José", nationality: "Brazil", dieta: "vegetariana" },
+          }
+        : {
+            action: "reply",
+            text: "Con gusto le ayudo.",
+            traveller: { nationality: "Narnia", email: "no-es-email", treatment: 42 },
+          }
+    );
+  }
+
   // Juez del Laboratorio: veredicto determinista por persona. Para cerrar el
   // loop del self-test, la persona fuera_de_kb pasa a verde si el CONOCIMIENTO
   // configurado ya cubre garantías/devoluciones (sugerencia aplicada).

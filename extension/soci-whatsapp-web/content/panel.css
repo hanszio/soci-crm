@@ -1,0 +1,179 @@
+.soci-ext-panel,
+.soci-ext-launch {
+  --soci-accent: #0d5bff;
+  --soci-accent-fg: #ffffff;
+  --soci-bg: #ffffff;
+  --soci-soft: #f2f4f8;
+  --soci-fg: #111b21;
+  --soci-muted: #667781;
+  --soci-line: #dfe3ea;
+  --soci-error: #c22f2f;
+  --soci-warn: #8a5a00;
+  --soci-ok: #137a43;
+}
+body.dark .soci-ext-panel,
+body.dark .soci-ext-launch {
+  --soci-bg: #111b21;
+  --soci-soft: #202c33;
+  --soci-fg: #e9edef;
+  --soci-muted: #8696a0;
+  --soci-line: #2f3b43;
+  --soci-error: #ff8a8a;
+  --soci-warn: #f0c060;
+  --soci-ok: #5fd39a;
+}
+@media (prefers-color-scheme: dark) {
+  body:not(.light) .soci-ext-panel,
+  body:not(.light) .soci-ext-launch {
+    --soci-bg: #111b21;
+    --soci-soft: #202c33;
+    --soci-fg: #e9edef;
+    --soci-muted: #8696a0;
+    --soci-line: #2f3b43;
+    --soci-error: #ff8a8a;
+    --soci-warn: #f0c060;
+    --soci-ok: #5fd39a;
+  }
+}
+.soci-ext-panel {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2000;
+  width: 400px;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--soci-line);
+  border-radius: 14px;
+  background: var(--soci-bg);
+  color: var(--soci-fg);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.22);
+  font: 14px/1.45 system-ui, sans-serif;
+  text-align: left;
+}
+/* Con el panel abierto y pantalla ancha, WhatsApp se angosta en vez de quedar
+   tapado: se ven los mensajes enviados y los botones de la cabecera. */
+@media (min-width: 1100px) {
+  body:has(.soci-ext-panel:not([hidden])) #app { width: calc(100% - 424px) !important; }
+}
+.soci-ext-panel[hidden],
+.soci-ext-panel [hidden] { display: none !important; }
+.soci-ext-panel * { box-sizing: border-box; }
+.soci-ext-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--soci-line); }
+.soci-ext-tile { display: flex; width: 30px; height: 30px; align-items: center; justify-content: center; border-radius: 9px; background: var(--soci-accent); color: #fff; }
+.soci-ext-mark { width: 20px; height: 20px; flex: none; }
+.soci-ext-title-box { display: flex; flex: 1; min-width: 0; flex-direction: column; line-height: 1.2; }
+.soci-ext-title { font-size: 16px; }
+.soci-ext-conn { display: inline-flex; align-items: center; gap: 5px; overflow: hidden; color: var(--soci-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.soci-ext-conn::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--soci-muted); }
+.soci-ext-conn-ok::before { background: var(--soci-ok); }
+.soci-ext-conn-error { color: var(--soci-error); }
+.soci-ext-conn-error::before { background: var(--soci-error); }
+.soci-ext-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; margin: 10px 14px 0; padding: 3px; border-radius: 10px; background: var(--soci-soft); }
+.soci-ext-tab { overflow: hidden; border: 0; border-radius: 8px; padding: 6px 2px; background: transparent; color: var(--soci-muted); cursor: pointer; font: 600 12px/1.2 system-ui, sans-serif; text-overflow: ellipsis; white-space: nowrap; }
+.soci-ext-tab:hover { color: var(--soci-fg); }
+.soci-ext-tab-active { background: var(--soci-bg); color: var(--soci-fg); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); }
+.soci-ext-tab-active:hover { color: var(--soci-fg); }
+.soci-ext-body { flex: 1; overflow-y: auto; padding: 14px; }
+.soci-ext-view { display: flex; flex-direction: column; gap: 12px; }
+.soci-ext-chat { margin: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.soci-ext-note { margin: 0; color: var(--soci-muted); overflow-wrap: anywhere; }
+.soci-ext-note:empty { display: none; }
+.soci-ext-note-error { color: var(--soci-error); }
+.soci-ext-note-warn { color: var(--soci-warn); }
+.soci-ext-note-ok { color: var(--soci-ok); }
+/* 030: reporte para quien sigue tras el traspaso; respeta los saltos de línea. */
+.soci-ext-report { margin: 0; padding: 10px 12px; border: 1px solid var(--soci-line); border-radius: 9px; background: var(--soci-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.soci-ext-btn { border: 1px solid var(--soci-line); border-radius: 9px; padding: 8px 14px; cursor: pointer; font: inherit; font-weight: 600; background: var(--soci-soft); color: var(--soci-fg); }
+.soci-ext-btn-primary { border-color: var(--soci-accent); background: var(--soci-accent); color: var(--soci-accent-fg); }
+.soci-ext-btn-ghost { background: transparent; }
+.soci-ext-btn-link { border: 0; padding: 0; background: transparent; color: var(--soci-accent); font-weight: 600; text-align: left; text-decoration: none; }
+.soci-ext-btn-link:hover { text-decoration: underline; }
+.soci-ext-btn-block { width: 100%; }
+.soci-ext-btn:disabled { cursor: default; opacity: 0.55; }
+.soci-ext-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.soci-ext-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.soci-ext-card { border: 1px solid var(--soci-line); border-radius: 10px; padding: 10px; }
+.soci-ext-card .soci-ext-actions { margin-top: 8px; }
+.soci-ext-file-name { min-width: 0; overflow-wrap: anywhere; }
+.soci-ext-picks { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.soci-ext-pick { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--soci-line); border-radius: 9px; padding: 8px 10px; background: transparent; color: var(--soci-fg); cursor: pointer; font: inherit; text-align: left; }
+.soci-ext-pick .soci-ext-note { flex: none; }
+.soci-ext-pick:hover, .soci-ext-pick:focus-visible { border-color: var(--soci-accent); }
+.soci-ext-pick:disabled { cursor: default; opacity: 0.55; }
+.soci-ext-field { display: flex; flex-direction: column; gap: 4px; }
+.soci-ext-range { display: flex; gap: 10px; }
+.soci-ext-range label { flex: 1; min-width: 0; color: var(--soci-muted); }
+.soci-ext-input { width: 100%; border: 1px solid var(--soci-line); border-radius: 9px; padding: 8px 10px; background: var(--soci-soft); color: var(--soci-fg); font: inherit; }
+.soci-ext-reply { resize: vertical; }
+.soci-ext-switch { appearance: none; position: relative; flex: none; width: 36px; height: 20px; margin: 0; border-radius: 999px; background: var(--soci-line); cursor: pointer; }
+.soci-ext-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); transition: left 0.15s; }
+.soci-ext-switch:checked { background: var(--soci-accent); }
+.soci-ext-switch:checked::after { left: 18px; }
+.soci-ext-loading { display: flex; align-items: center; gap: 8px; color: var(--soci-muted); }
+.soci-ext-spinner { width: 16px; height: 16px; border: 2px solid var(--soci-line); border-top-color: var(--soci-accent); border-radius: 50%; animation: soci-ext-spin 0.8s linear infinite; }
+@keyframes soci-ext-spin { to { transform: rotate(360deg); } }
+.soci-ext-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(0, 0, 0, 0.55); }
+.soci-ext-dialog { border-radius: 12px; padding: 16px; background: var(--soci-bg); }
+.soci-ext-dialog p { margin: 0 0 14px; }
+.soci-ext-campaign-name { overflow-wrap: anywhere; }
+.soci-ext-log { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.soci-ext-banner { position: fixed; top: 0; left: 50%; z-index: 1999; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 12px; max-width: calc(100vw - 24px); padding: 8px 14px; border-radius: 0 0 12px 12px; background: #0d5bff; color: #fff; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); font: 13px/1.4 system-ui, sans-serif; }
+.soci-ext-banner[hidden] { display: none; }
+/* Con el panel abierto se centra en lo que queda libre: si no, el panel tapa «Pausar». */
+body:has(.soci-ext-panel:not([hidden])) .soci-ext-banner { left: calc((100vw - 412px) / 2); max-width: max(200px, calc(100vw - 436px)); }
+.soci-ext-banner-detail { font-variant-numeric: tabular-nums; }
+.soci-ext-banner-btn { border: 1px solid #fff; border-radius: 8px; padding: 4px 12px; background: transparent; color: #fff; cursor: pointer; font: inherit; font-weight: 600; }
+.soci-ext-launch { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--soci-accent); background: transparent; color: var(--soci-accent); cursor: pointer; font: 600 13px/1 system-ui, sans-serif; }
+.soci-ext-launch-header { margin-left: 10px; padding: 4px 10px; border-radius: 8px; vertical-align: middle; }
+.soci-ext-launch-rail { width: 40px; height: 40px; margin: 6px auto; border-radius: 10px; }
+.soci-ext-launch-float { position: fixed; left: 16px; bottom: 16px; z-index: 2000; width: 46px; height: 46px; border-radius: 50%; background: var(--soci-bg); box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); }
+
+/* Bloques, etiquetas y campos en línea */
+.soci-ext-section { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--soci-line); border-radius: 12px; padding: 12px; }
+.soci-ext-section-title { margin: 0; color: var(--soci-muted); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.soci-ext-label { color: var(--soci-muted); font-size: 13px; }
+.soci-ext-inline { display: flex; align-items: center; gap: 8px; }
+.soci-ext-inline .soci-ext-input { flex: 1; min-width: 0; }
+.soci-ext-input-short { max-width: 90px; }
+.soci-ext-prefix { color: var(--soci-muted); font-weight: 600; }
+.soci-ext-range label { display: flex; flex-direction: column; gap: 4px; }
+
+/* Campañas */
+.soci-ext-chip { flex: none; border-radius: 999px; padding: 2px 9px; background: var(--soci-soft); color: var(--soci-muted); font-size: 12px; font-weight: 600; }
+.soci-ext-chip-ok { color: var(--soci-ok); }
+.soci-ext-chip-warn { color: var(--soci-warn); }
+.soci-ext-chip-btn { border: 1px solid var(--soci-line); cursor: pointer; font-family: ui-monospace, monospace; }
+.soci-ext-chip-btn:hover { border-color: var(--soci-accent); color: var(--soci-accent); }
+.soci-ext-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.soci-ext-card { display: flex; flex-direction: column; gap: 6px; }
+.soci-ext-card.soci-ext-row { flex-direction: row; }
+.soci-ext-card-ok { border-color: var(--soci-ok); }
+.soci-ext-bar { overflow: hidden; height: 6px; border-radius: 999px; background: var(--soci-soft); }
+.soci-ext-bar span { display: block; height: 100%; border-radius: inherit; background: var(--soci-accent); transition: width 0.3s; }
+.soci-ext-empty { display: flex; flex-direction: column; gap: 4px; border: 1px dashed var(--soci-line); border-radius: 12px; padding: 18px 14px; text-align: center; }
+.soci-ext-drop { position: relative; display: flex; flex-direction: column; align-items: center; gap: 4px; border: 1.5px dashed var(--soci-accent); border-radius: 12px; padding: 16px 12px; color: var(--soci-accent); cursor: pointer; text-align: center; }
+.soci-ext-drop:hover, .soci-ext-drop:focus-within { background: var(--soci-soft); }
+.soci-ext-file { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; opacity: 0; }
+.soci-ext-file:disabled { cursor: default; }
+.soci-ext-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.soci-ext-table th, .soci-ext-table td { overflow: hidden; max-width: 0; border-bottom: 1px solid var(--soci-line); padding: 4px 6px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.soci-ext-table th { color: var(--soci-muted); font-weight: 600; }
+.soci-ext-bubble { display: flex; flex-direction: column; gap: 6px; border-radius: 10px 10px 10px 2px; padding: 8px 10px; background: var(--soci-soft); }
+.soci-ext-bubble p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.soci-ext-bubble-name { color: var(--soci-muted); font-size: 12px; font-weight: 600; }
+.soci-ext-check { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.soci-ext-check input { flex: none; margin-top: 3px; accent-color: var(--soci-accent); }
+.soci-ext-footer { position: sticky; bottom: -14px; margin: 0 -14px -14px; padding: 10px 14px; border-top: 1px solid var(--soci-line); background: var(--soci-bg); }
+
+/* Pasos del asistente */
+.soci-ext-steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 0; padding: 0; list-style: none; }
+.soci-ext-step { display: flex; width: 100%; flex-direction: column; align-items: center; gap: 3px; border: 0; padding: 0; background: transparent; color: var(--soci-muted); cursor: pointer; font: 600 11px/1.2 system-ui, sans-serif; }
+.soci-ext-step:disabled { cursor: default; opacity: 0.6; }
+.soci-ext-step-n { display: flex; width: 24px; height: 24px; align-items: center; justify-content: center; border: 1.5px solid var(--soci-line); border-radius: 50%; }
+.soci-ext-step-active { color: var(--soci-accent); }
+.soci-ext-step-active .soci-ext-step-n { border-color: var(--soci-accent); background: var(--soci-accent); color: var(--soci-accent-fg); }
+.soci-ext-step-done .soci-ext-step-n { border-color: var(--soci-accent); color: var(--soci-accent); }

@@ -20,6 +20,11 @@ export const BSUID_PREFIX = "bsuid:";
 export const IG_PREFIX = "ig:";
 /** 017: identidad de Messenger: el Page-Scoped ID (PSID) del remitente. */
 export const FB_PREFIX = "fb:";
+/**
+ * 027: lead de formulario sin teléfono utilizable: `email:<minúsculas>`.
+ * `phone` queda null; si después llega su WhatsApp, el teléfono se le agrega.
+ */
+export const EMAIL_PREFIX = "email:";
 
 // El tipo vive en lib/ porque la interfaz tambien lo necesita; se reexporta
 // aqui para no tocar a quien ya lo importaba de este modulo.

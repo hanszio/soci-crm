@@ -17,6 +17,10 @@ import {
   serializeContact,
 } from "@/server/contacts";
 import { upsertFicha } from "@/server/bot/ficha";
+import { travellerPatchSchema } from "@/lib/traveller";
+import { updateTraveller } from "@/server/traveller";
+import { MAX_TAG_LEN, MAX_TAGS, normalizeTags } from "@/lib/tags";
+import { CONTACT_RELATIONS } from "@/lib/relations";
 
 export const dynamic = "force-dynamic";
 
@@ -88,6 +92,14 @@ const patchSchema = z.object({
    * borrara lo recién descubierto al otro.
    */
   ficha: z.record(z.unknown()).optional(),
+  /** 024 — Parche del titular del File. Lo que escribe una persona manda sobre la IA. */
+  traveller: travellerPatchSchema.optional(),
+  /** 027 — Reemplaza las etiquetas (se guardan en minúsculas, sin repetir). */
+  tags: z.array(z.string().trim().min(1).max(MAX_TAG_LEN)).max(MAX_TAGS).optional(),
+  /** 028 — Etiqueta de relación; `null` la quita. */
+  relation: z.enum(CONTACT_RELATIONS).nullable().optional(),
+  /** 029 — Envío directo del asistente personal (sin confirmar). */
+  assistantDirect: z.boolean().optional(),
 });
 
 export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
@@ -110,12 +122,25 @@ export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
     if (!res) return apiError(404, "not_found", "Contacto no encontrado");
   }
 
+  if (body.data.traveller !== undefined) {
+    const res = await updateTraveller({
+      organizationId: session.organizationId,
+      contactId: id,
+      patch: body.data.traveller,
+      writer: "manual",
+    });
+    if (!res) return apiError(404, "not_found", "Contacto no encontrado");
+  }
+
   const set: Record<string, unknown> = { updatedAt: new Date() };
   if (body.data.name !== undefined) set.name = body.data.name;
   if (body.data.notes !== undefined) set.notes = body.data.notes;
   if (body.data.archived !== undefined) {
     set.archivedAt = body.data.archived ? new Date() : null;
   }
+  if (body.data.tags !== undefined) set.tags = normalizeTags(body.data.tags);
+  if (body.data.relation !== undefined) set.relation = body.data.relation;
+  if (body.data.assistantDirect !== undefined) set.assistantDirect = body.data.assistantDirect;
 
   const db = getDb();
   const updated = await db

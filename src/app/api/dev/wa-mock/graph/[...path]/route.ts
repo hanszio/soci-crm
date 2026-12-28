@@ -355,6 +355,18 @@ export async function POST(req: Request, ctx: Params) {
     return Response.json({ messaging_product: "whatsapp", request_id: requestId });
   }
 
+  // 027 — POST {phoneNumberId}/register → registro de un número nuevo con PIN.
+  if (path.length === 2 && path[1] === "register") {
+    const pin = typeof body.pin === "string" ? body.pin : "";
+    if (!/^\d{6}$/.test(pin)) {
+      return Response.json(
+        { error: { message: "(#100) Param pin must be 6 digits", type: "OAuthException", code: 100 } },
+        { status: 400 }
+      );
+    }
+    return Response.json({ success: true });
+  }
+
   // POST {wabaId}/subscribed_apps → suscripción (con o sin override)
   if (path.length === 2 && path[1] === "subscribed_apps") {
     return Response.json({ success: true });

@@ -19,8 +19,11 @@ import type { FichaDto, FichaValue } from "@/lib/types";
 export function FichaPanel({
   ficha,
   onSave,
+  title = "Ficha",
 }: {
   ficha: FichaDto;
+  /** 024 — En el File del pasajero se llama "Otros datos". */
+  title?: string;
   /** Parche: solo lo que cambia. `null` borra la clave. */
   onSave: (patch: Record<string, FichaValue | null>) => Promise<void>;
 }) {
@@ -65,9 +68,7 @@ export function FichaPanel({
   return (
     <section className="border-b p-4">
       <div className="mb-2 flex items-center justify-between">
-        <p className="kicker">
-          Ficha
-        </p>
+        <p className="kicker">{title}</p>
         {!agregando && (
           <button
             onClick={() => setAgregando(true)}

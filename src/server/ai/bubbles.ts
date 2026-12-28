@@ -53,14 +53,14 @@ export function splitSentences(paragraph: string): string[] {
 }
 
 /** Junta piezas vecinas hasta dejar como mucho `max`, lo más parejas posible. */
-function pack(pieces: string[], max: number, joiner: string): string[] {
+function pack(pieces: string[], max: number, joiner: string, minChars = MIN_BUBBLE_CHARS): string[] {
   const groups = pieces.map((p) => p);
   const merge = (i: number) => {
     groups.splice(i, 2, `${groups[i]}${joiner}${groups[i + 1]}`);
   };
   // Primero lo demasiado corto, pegado a su vecino más corto.
   for (let i = 0; i < groups.length && groups.length > 1; ) {
-    if ((groups[i] ?? "").length >= MIN_BUBBLE_CHARS) {
+    if ((groups[i] ?? "").length >= minChars) {
       i++;
       continue;
     }
@@ -101,6 +101,29 @@ export function splitBubbles(text: string): string[] {
   const sentences = splitSentences(only);
   if (sentences.length < 2) return [clean];
   return pack(sentences, Math.min(MAX_BUBBLES, clean.length > 420 ? 3 : 2), " ");
+}
+
+/**
+ * 030 — Ritmo de chat (WhatsApp Web): una idea por mensaje, como escribe una
+ * persona. Más fino que `splitBubbles`: parte desde respuestas cortas y deja
+ * frases sueltas de una línea («Te paso los datos en un momento.»). Lo que no
+ * se parte es lo mismo: listas, ni a mitad de frase, monto o abreviatura.
+ */
+export const CHAT_SPLIT_MIN_CHARS = 60;
+export const CHAT_MAX_BUBBLES = 4;
+/** Una pieza más corta que esto («Claro.», «¡Genial!») va pegada a su vecina. */
+const CHAT_MIN_BUBBLE_CHARS = 20;
+
+export function splitChatBubbles(text: string): string[] {
+  const clean = text.trim();
+  if (clean.length < CHAT_SPLIT_MIN_CHARS) return [clean];
+  const pieces = clean
+    .split(/\n\s*\n+/)
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .flatMap((p) => (isList(p) || p.includes("\n") ? [p] : splitSentences(p)));
+  if (pieces.length < 2) return [clean];
+  return pack(pieces, CHAT_MAX_BUBBLES, " ", CHAT_MIN_BUBBLE_CHARS);
 }
 
 /**

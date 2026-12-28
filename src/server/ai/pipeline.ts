@@ -1,17 +1,26 @@
-import { asc, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import type { Audience } from "@/lib/db/schema";
 import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
 import { moveLeadToStage as moveLeadThroughHistory } from "@/server/leads/stage-history";
 import { chatJson, type ChatMessage } from "@/lib/ai";
+import { sanitizeAiTraveller } from "@/lib/traveller";
+import { countriesFromPhone, countryName } from "@/lib/countries";
+import { updateTraveller } from "@/server/traveller";
 import { enqueue } from "@/server/jobs/queue";
 import { publish } from "@/server/events/bus";
 import { isWindowOpen } from "@/server/inbox/window";
 import { SendError, sendMediaMessage, sendText } from "@/server/inbox/send";
 import { bubblesFor, queueFollowUps } from "@/server/jobs/bubbles";
+import { draftHandoffSummary } from "@/server/ai/handoff-summary";
+import { splitChatBubbles } from "@/server/ai/bubbles";
+import { isWaWebMirror } from "@/server/waweb/mirror-identity";
+import { focusFicha } from "@/server/guard/schedule";
+import type { ReplyKey } from "@/server/replies/keys";
 import { polishWording, wantsVoseo } from "@/server/ai/wording";
 import { getSendableItem, listActiveItems, readItemFile } from "@/server/catalog/items";
+import { isPlainRequest, matchByDuration, prioritize, renderDurationMatch } from "@/server/catalog/match";
 import { jevEnabled } from "@/server/jev/flag";
 import { decideTurn, markDecision } from "@/server/jev/decide";
 import { isCourtesyPlan, type Plan } from "@/server/jev/route";
@@ -31,7 +40,10 @@ import {
   type AgentActionType,
 } from "@/server/ai/actions";
 import { applyHandoff, matchesHandoffIntent } from "@/server/ai/handoff";
-import { buildAgentSystemPrompt, renderBusinessHours, renderKb } from "@/server/ai/prompts";
+import type { OriginHint } from "@/server/ai/tourism";
+import { buildAgentSystemPrompt, renderBusinessHours, renderKb, renderTravellerFile } from "@/server/ai/prompts";
+import { RELATION_TONE } from "@/lib/relations";
+import { getClientFile, renderClientFile } from "@/server/contacts/client-file";
 import { renderCatalog, renderCatalogContent } from "@/server/catalog/prompt";
 import { rankFichas } from "@/server/knowledge/fichas";
 import { gradePassages, MAX_EVIDENCE, MAX_GRADED, selectEvidence, summarizeGrades } from "@/server/knowledge/grade";
@@ -55,6 +67,9 @@ import {
 } from "@/server/ai/policy";
 import { normalizeLanguages } from "@/lib/languages";
 import { resolveLanguage } from "@/server/ai/language";
+import { armHold, disarmHold } from "@/server/ai/hold";
+import { getEnv } from "@/lib/env";
+import { setAgentActivity } from "@/server/ai/status";
 import { logGuardEvent } from "@/server/guard/log";
 import {
   AGENDA_REMINDERS,
@@ -63,6 +78,7 @@ import {
   reviewAuthoredAction,
   shouldDiscardStale,
   restrictToOperations,
+  personaFollowUp,
 } from "@/server/ai/turn-guard";
 
 /**
@@ -102,12 +118,45 @@ export async function runAgentTurnExclusive(
   const map = runningMap();
   if (map.has(conversationId)) return "busy";
   map.set(conversationId, true);
+  const org = await conversationOrg(conversationId);
+  if (org) {
+    setAgentActivity(org, conversationId, { state: "thinking", since: new Date().toISOString() });
+  }
   try {
     await runAgentTurn(conversationId);
     return "ran";
   } finally {
+    disarmHold(conversationId);
     map.delete(conversationId);
+    if (org) setAgentActivity(org, conversationId, { state: "idle" });
   }
+}
+
+async function conversationOrg(conversationId: string): Promise<string | null> {
+  const [row] = await getDb()
+    .select({ organizationId: schema.conversation.organizationId })
+    .from(schema.conversation)
+    .where(eq(schema.conversation.id, conversationId))
+    .limit(1)
+    .catch(() => []);
+  return row?.organizationId ?? null;
+}
+
+/**
+ * ¿Este turno puede agendar? En un chat de WhatsApp Web no: su contacto es un
+ * espejo de pruebas y la cita no le llegaría a nadie.
+ */
+export function agendaForTurn(input: { operations: boolean; waIdentity: string | null }): boolean {
+  return agendaEnabled() && !input.operations && !isWaWebMirror(input.waIdentity);
+}
+
+async function contactIdentity(organizationId: string, contactId: string): Promise<string | null> {
+  const [row] = await getDb()
+    .select({ waIdentity: schema.contact.waIdentity })
+    .from(schema.contact)
+    .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
+    .limit(1);
+  return row?.waIdentity ?? null;
 }
 
 /**
@@ -186,6 +235,19 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   const knownCustomer = conversation.isTest
     ? null
     : await loadKnownCustomer(organizationId, conversation.contactId, brandId).catch(() => null);
+  const traveller = await loadTravellerFile(organizationId, conversation.contactId).catch(() => null);
+  const travellerFile = traveller?.file ?? null;
+  // 028 — La etiqueta de relación pone el trato (de usted, de tú, de pata).
+  const relationTone = conversation.isTest
+    ? null
+    : await loadRelationTone(organizationId, conversation.contactId).catch(() => null);
+  // 028 — File del cliente recurrente: empresa, trabajos, pendientes (sin notas ni accesos).
+  const clientFile = conversation.isTest
+    ? null
+    : renderClientFile(await getClientFile(organizationId, conversation.contactId).catch(() => null));
+  // 026 — Procedencia para la calidez: la dicha en el File manda; el prefijo
+  // del teléfono es solo pista. En el Laboratorio no hay teléfono real.
+  const origin = traveller?.origin ?? null;
   const businessHours = branding
     ? renderBusinessHours({
         brandName: branding.name,
@@ -219,7 +281,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         business: branding?.name ?? profile.name,
       })
     : null;
-  const say = await loadSay({
+  const bankSay = await loadSay({
     organizationId,
     brandId,
     formality: profile.formality,
@@ -228,6 +290,10 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     language,
     primaryLanguage,
   });
+  // 030 — En modo persona no hay «asesor» ni «equipo» al que pasar o con quien
+  // confirmar: esas frases salen en primera persona.
+  const say: typeof bankSay = (key, slots) =>
+    bankSay(profile.humanPersona && PERSONA_SWAPPED_KEYS.has(key) ? "revisar_persona" : key, slots);
 
   // Ventana cerrada: el agente JAMÁS envía texto libre → handoff 'ventana'.
   if (!conversation.isTest && !isWindowOpen(conversation.lastInboundAt)) {
@@ -235,7 +301,11 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     return;
   }
 
-  const agenda = agendaEnabled() && !operations;
+  const agenda = agendaForTurn({
+    operations,
+    // Los espejos de WhatsApp Web son siempre `is_test`: un turno real no consulta nada.
+    waIdentity: conversation.isTest ? await contactIdentity(organizationId, conversation.contactId) : null,
+  });
 
   // Patrón de respaldo ANTES del LLM (FR-022). Con la política `cita`, pedir
   // un humano se convierte en ofrecer una llamada agendada: el dueño no vive
@@ -258,6 +328,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           conversationId,
           intro: say("ofrecer_llamada"),
           say,
+          lang: language,
         });
         await deliverReply(conversation, turn.text);
         return;
@@ -287,7 +358,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     )
     .orderBy(asc(schema.kbEntry.createdAt));
   // 025: con el servicio en curso no hay catálogo de ventas.
-  const catalog = operations
+  let catalog = operations
     ? []
     : await listActiveItems(organizationId, brandId).catch((err) => {
         console.warn(`[agente] no pude leer el catálogo: ${err}`);
@@ -301,17 +372,43 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         .select({ fileName: schema.mediaAsset.fileName })
         .from(schema.message)
         .innerJoin(schema.mediaAsset, eq(schema.mediaAsset.id, schema.message.mediaAssetId))
-        .where(eq(schema.message.conversationId, conversationId));
+        // Lo que WhatsApp rechazó no llegó: se puede volver a mandar.
+        .where(and(eq(schema.message.conversationId, conversationId), ne(schema.message.status, "failed")));
       for (const r of sent) if (r.fileName) sentFileNames.add(r.fileName);
     } catch (err) {
       console.warn(`[agente] no pude leer los archivos enviados: ${err}`);
     }
   }
   const stages = await db
-    .select({ id: schema.pipelineStage.id, name: schema.pipelineStage.name })
+    .select({
+      id: schema.pipelineStage.id,
+      name: schema.pipelineStage.name,
+      kind: schema.pipelineStage.kind,
+    })
     .from(schema.pipelineStage)
     .where(eq(schema.pipelineStage.organizationId, organizationId))
     .orderBy(asc(schema.pipelineStage.position));
+
+  // El cliente contestó a un mensaje nuestro: ya hay conversación. El lead
+  // sale solo de la primera etapa ("Nuevo") a la siguiente abierta. Nunca
+  // retrocede ni salta más de una; lo demás lo decide el agente o el equipo.
+  if (!firstTurn && !operations && !conversation.isTest) {
+    await advanceFromFirstStage({
+      organizationId,
+      contactId: conversation.contactId,
+      conversationBrandId: conversation.brandId,
+      stages,
+    })
+      .then((moved) => {
+        if (moved) {
+          publish(organizationId, {
+            type: "conversation.updated",
+            data: { conversation: { id: conversationId } },
+          });
+        }
+      })
+      .catch((err) => console.warn(`[agente] no pude avanzar la etapa: ${err}`));
+  }
 
   // La oferta vigente y la hora actual van al prompt: sin el startUtc exacto el
   // modelo no puede reservar, y sin la fecha no sabe qué día es "mañana".
@@ -357,22 +454,50 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
   }
   const retrievalContext = buildRetrievalContext(convo, adHeadline);
 
+  // Piden un programa por su duración (el texto típico de un anuncio): qué
+  // archivo es lo decide el código. Si el mensaje es solo ese pedido, el
+  // archivo sale ya, sin modelo; si trae algo más, el modelo contesta sabiendo
+  // cuál es y el archivo va con su respuesta.
+  const alreadySent = new Set(
+    catalog
+      .filter((it) => usedTexts.some((t) => t.includes(`[archivo: ${it.title}]`)) || sentFileNames.has(it.fileName))
+      .map((it) => it.id)
+  );
+  const durationMatch =
+    !courtesyOnly && lastInbound.text
+      ? matchByDuration(catalog, lastInbound.text, language, primaryLanguage)
+      : null;
+  // 030 — Lo que ya se le mandó va antes que el resto: su contenido entra al
+  // prompt (con presupuesto) y el agente puede contestar «¿qué incluye?».
+  catalog = prioritize(
+    [...catalog.filter((it) => alreadySent.has(it.id)), ...catalog.filter((it) => !alreadySent.has(it.id))],
+    durationMatch
+  );
+  const only = durationMatch?.exact.length === 1 ? durationMatch.exact[0]! : null;
+  const requestedItem = only && !alreadySent.has(only.id) ? only : null;
+
   // 018 — Jev decide primero. En modo `on`, lo que alcanza su umbral sale por
   // el carril directo (banco de respuestas, ficha, agenda, archivo) sin LLM;
   // en `shadow` solo se registra. Si Jev falla o duda, el turno sigue igual
   // que siempre.
-  let direct: AgentActionType | null = null;
+  let direct: AgentActionType | null =
+    requestedItem && lastInbound.text && isPlainRequest(lastInbound.text)
+      ? {
+          action: "send_product",
+          itemId: requestedItem.id,
+          caption: say("programa_pedido"),
+          reply: say("programa_pregunta"),
+        }
+      : null;
   let decisionId: string | null = null;
-  if (jevEnabled() && profile.jevMode !== "off" && lastInbound.text) {
+  if (!direct && jevEnabled() && profile.jevMode !== "off" && lastInbound.text) {
     const lastOut = outs[outs.length - 1]?.text ?? "";
     const decided = await decideTurn({
       organizationId,
       conversationId,
       agenda,
       lastOutIsQuestion: /\?\s*$/.test(lastOut.trim()),
-      sentItemIds: catalog
-        .filter((it) => usedTexts.some((t) => t.includes(`[archivo: ${it.title}]`)) || sentFileNames.has(it.fileName))
-        .map((it) => it.id),
+      sentItemIds: [...alreadySent],
       context: {
         business: { name: branding?.name ?? "el negocio", agent: profile.name },
         history: convo,
@@ -462,6 +587,8 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           firstTurn,
           greeting,
           catalog,
+          sentFiles: catalog.filter((it) => alreadySent.has(it.id)).map((it) => it.title),
+          durationHint: renderDurationMatch(durationMatch, alreadySent),
           passages,
           language,
           primaryLanguage,
@@ -469,6 +596,10 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           brandName: branding?.multiBrand ? branding.name : null,
           operations,
           knownCustomer,
+          travellerFile,
+          relationTone,
+          clientFile,
+          origin,
           businessHours: [brandAddress ? `Dirección de ${branding!.name}: ${brandAddress}` : null, businessHours]
             .filter(Boolean)
             .join("\n"),
@@ -481,6 +612,24 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           content: m.text!,
         })),
     ];
+    // Si el modelo tarda, el cliente recibe un «un momento» en vez de silencio.
+    // No en el primer mensaje (va el saludo) ni en el Laboratorio.
+    const holdAfter = conversation.isTest || firstTurn ? 0 : getEnv().AGENT_HOLD_AFTER_MS;
+    if (holdAfter > 0) {
+      // Cuenta desde que escribió el cliente (incluye el retraso humano).
+      const waited = Date.now() - new Date(lastInbound.createdAt).getTime();
+      armHold({
+        conversationId,
+        afterMs: Math.max(Math.min(3_000, holdAfter), holdAfter - waited),
+        send: () =>
+          sendText({
+            conversationId,
+            organizationId,
+            text: say("un_momento"),
+            aiGenerated: true,
+          }).then(() => undefined),
+      });
+    }
     const result = await chatJson(agentActionSchema(agenda), messages, {
       organizationId,
       kind: "chat",
@@ -519,6 +668,9 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     }
     clearRetry(conversationId);
     decidedAction = result.data;
+    // 030 — En modo persona, lo que deja algo pendiente («te preparo la
+    // cotización») es un traspaso: lo sigue la misma persona desde el sistema.
+    if (profile.humanPersona) decidedAction = personaFollowUp(decidedAction);
     const knowledge = buildKnowledge({
       businessName: branding?.name ?? "",
       agentName: profile.name,
@@ -536,11 +688,16 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     // una respuesta descartada por una regla no llega a Jev. Un error aquí
     // jamás tumba el turno: sigue como si la regla no existiera.
     let guardFallback = false;
+    let jevBlocked = false;
     try {
       const mode = profile.guardMode;
       if ((mode === "shadow" || mode === "on") && authoredText(decidedAction) !== null) {
         const activeBooking = await hasActiveBooking(organizationId, conversation.contactId, brandId).catch(() => false);
         const customerTexts = history.filter((m) => m.direction === "in" && m.text).map((m) => m.text!);
+        // 030 — De qué tour se habla: lo último de la conversación (de los dos
+        // lados: el agente suele nombrar el tour) y lo que redactó el modelo.
+        const recentCustomer = history.filter((m) => m.text).slice(-10).map((m) => m.text!);
+        const fichas = kb.filter((e) => e.kind === "qa");
         const review = await reviewAuthoredAction(decidedAction, {
           mode,
           contextFor: (candidate) =>
@@ -553,6 +710,8 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
               hasActiveBooking: activeBooking,
               allowedDomains: profile.allowedDomains,
               maxChars: profile.maxReplyChars,
+              humanPersona: profile.humanPersona,
+              focusFicha: focusFicha(fichas, [...recentCustomer, authoredText(candidate) ?? ""]),
             }),
           // Una sola nueva redacción, sin el ciclo de reintentos del proveedor.
           redraft: async (note) => {
@@ -600,13 +759,33 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         if (applied) {
           console.warn(`[conocimiento] respuesta sin respaldo (${verification.unsupported.toFixed(2)}); sale la frase de confirmar`);
           decidedAction = { action: "reply", text: say("confirmar_dato") };
+          jevBlocked = true;
         }
       }
     }
+    // 030 — En modo persona, la frase de respaldo («lo reviso y te confirmo»)
+    // promete volver: es un traspaso, para que la persona lo vea y conteste.
+    if (profile.humanPersona && (guardFallback || jevBlocked) && decidedAction.action === "reply") {
+      decidedAction = { action: "handoff", reason: "dato por confirmar", farewell: decidedAction.text };
+    }
+    // 024 — Lo que el cliente dijo de sí mismo va al File. Best-effort: anotar
+    // la nacionalidad jamás puede costar la respuesta.
+    await saveAiTraveller(organizationId, conversation.contactId, conversationId, result.data.traveller);
     await markDecision(decisionId, {
       llmAction: result.data.action,
       ...(retrievalLog ? { retrieval: retrievalLog } : {}),
     });
+  }
+
+  // El modelo contestó pero no adjuntó el programa que pidieron: va con su
+  // respuesta. Las demás acciones (traspaso, cita, etapa) se respetan.
+  if (!direct && requestedItem && decidedAction.action === "reply") {
+    decidedAction = {
+      action: "send_product",
+      itemId: requestedItem.id,
+      caption: say("programa_pedido"),
+      reply: decidedAction.text,
+    };
   }
 
   // Redacción: español neutro y sin palabras de otro idioma. Determinista,
@@ -709,6 +888,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
                 conversationId,
                 intro: action.reply,
                 say,
+                lang: language,
               })
             : await bookSlot({
                 organizationId,
@@ -717,6 +897,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
                 confirmation: action.reply,
                 modality: action.modality,
                 say,
+                lang: language,
               });
         const booked = action.action === "book_slot" && turn.ok;
         await deliverReply(
@@ -758,6 +939,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
           );
         } else {
           const data = await readItemFile(item);
+          disarmHold(conversationId);
           await sendMediaMessage({
             conversationId,
             organizationId,
@@ -810,9 +992,24 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     }
     case "handoff": {
       if (action.farewell) {
-        await deliverReply(conversation, action.farewell);
+        // 030 — En modo persona la despedida es una respuesta más: sale por partes.
+        await deliverReply(conversation, action.farewell, { split: profile.humanPersona });
       }
-      await applyHandoff(conversationId, organizationId, "modelo");
+      // 030 — El reporte para quien sigue: el del modelo o, en modo persona, uno
+      // redactado aparte. Best-effort: sin reporte el traspaso ocurre igual.
+      const summary =
+        action.summary?.trim() ||
+        (profile.humanPersona
+          ? await draftHandoffSummary({
+              organizationId,
+              agentName: profile.name,
+              messages: [
+                ...history.map((m) => ({ direction: m.direction, text: m.text })),
+                ...(action.farewell ? [{ direction: "out" as const, text: action.farewell }] : []),
+              ],
+            })
+          : null);
+      await applyHandoff(conversationId, organizationId, "modelo", summary);
       return;
     }
   }
@@ -848,8 +1045,12 @@ async function deliverReply(
   text: string,
   opts: { split?: boolean } = {}
 ): Promise<void> {
+  disarmHold(conversation.id);
   if (conversation.isTest) {
-    await persistTestOutbound(conversation, text);
+    // 030 — El espejo de WhatsApp Web sí sale por partes: la extensión envía
+    // cada mensaje guardado tal cual. El Laboratorio guarda la respuesta entera.
+    const parts = opts.split && (await isMirrorConversation(conversation)) ? splitChatBubbles(text) : [text];
+    for (const part of parts) await persistTestOutbound(conversation, part);
     return;
   }
   // 022: solo la respuesta conversacional se parte en mensajes. Lo que cierra
@@ -890,6 +1091,19 @@ async function deliverReply(
   }
 }
 
+/** 030 — Frases que nombran a un asesor o al equipo: en modo persona sale `revisar_persona`. */
+const PERSONA_SWAPPED_KEYS = new Set<ReplyKey>(["pasar_a_asesor", "confirmar_dato", "respuesta_segura", "espera"]);
+
+/** ¿La conversación es el espejo de un chat de WhatsApp Web (030)? */
+async function isMirrorConversation(conversation: Conversation): Promise<boolean> {
+  const [row] = await getDb()
+    .select({ waIdentity: schema.contact.waIdentity })
+    .from(schema.contact)
+    .where(eq(schema.contact.id, conversation.contactId))
+    .limit(1);
+  return isWaWebMirror(row?.waIdentity);
+}
+
 /** Mensaje saliente del sandbox: se persiste, JAMÁS toca la API (FR-031). */
 async function persistTestOutbound(
   conversation: Conversation,
@@ -917,6 +1131,13 @@ async function persistTestOutbound(
  * Convierte el plan de Jev en una acción del agente. Null ⇒ que responda el
  * LLM (el plan era `llm`, o falta el dato para ejecutarlo).
  */
+/** 026 — Hasta cuánto se manda una ficha tal cual (≈ un mensaje de WhatsApp cómodo). */
+export const DIRECT_FICHA_MAX_CHARS = 450;
+
+export function fichaFitsDirect(answer: string): boolean {
+  return answer.trim().length <= DIRECT_FICHA_MAX_CHARS;
+}
+
 function materializePlan(
   plan: Plan,
   ctx: { say: Say; kb: (typeof schema.kbEntry.$inferSelect)[]; translated?: boolean }
@@ -931,7 +1152,10 @@ function materializePlan(
       // redacta el modelo (que la recibe en el conocimiento y la traduce).
       if (ctx.translated) return null;
       const entry = ctx.kb.find((e) => e.id === plan.fichaId);
-      return entry?.answer ? { action: "reply", text: entry.answer } : null;
+      // 026 — Una ficha larga (el detalle completo de un tour) pegada tal cual
+      // es el error que más clientes ahuyenta: la redacta el modelo, que la
+      // tiene en el conocimiento y contesta solo lo que preguntaron.
+      return entry?.answer && fichaFitsDirect(entry.answer) ? { action: "reply", text: entry.answer } : null;
     }
     case "offer":
       return { action: "offer_slots", reply: ctx.say("ofrecer_horarios") };
@@ -1071,6 +1295,38 @@ async function leadInOperation(
   return row?.kind === "operation";
 }
 
+/**
+ * Primera etapa → siguiente etapa abierta, solo si el lead sigue en la
+ * primera. Devuelve true si lo movió.
+ */
+async function advanceFromFirstStage(input: {
+  organizationId: string;
+  contactId: string;
+  conversationBrandId: string | null;
+  stages: { id: string; kind: string }[];
+}): Promise<boolean> {
+  const [first, next] = input.stages;
+  if (!first || !next || first.kind !== "open" || next.kind !== "open") return false;
+  const db = getDb();
+  const brandId =
+    input.conversationBrandId ?? (await getDefaultBrand(input.organizationId)).id;
+  const [lead] = await db
+    .select({ stageId: schema.lead.stageId })
+    .from(schema.lead)
+    .where(
+      scoped(
+        schema.lead.organizationId,
+        input.organizationId,
+        eq(schema.lead.contactId, input.contactId),
+        eq(schema.lead.brandId, brandId)
+      )
+    )
+    .limit(1);
+  if (!lead || lead.stageId !== first.id) return false;
+  await moveLeadToStage(input.organizationId, input.contactId, input.conversationBrandId, next.id);
+  return true;
+}
+
 /** 023: mueve el lead del contacto EN LA MARCA de la conversación. */
 async function moveLeadToStage(
   organizationId: string,
@@ -1111,6 +1367,51 @@ async function moveLeadToStage(
   });
 }
 
+async function loadTravellerFile(
+  organizationId: string,
+  contactId: string
+): Promise<{ file: string | null; origin: OriginHint } | null> {
+  const [c] = await getDb()
+    .select()
+    .from(schema.contact)
+    .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
+    .limit(1);
+  if (!c) return null;
+  const file = renderTravellerFile({
+    treatment: c.treatment,
+    firstName: c.firstName,
+    lastName: c.lastName,
+    nationalityName: c.nationality ? countryName(c.nationality) : null,
+    email: c.email,
+    extra: c.traveller ?? {},
+  });
+  return {
+    file,
+    origin: { nationality: c.nationality, phoneCountries: countriesFromPhone(c.phone) },
+  };
+}
+
+async function saveAiTraveller(
+  organizationId: string,
+  contactId: string,
+  conversationId: string,
+  raw: unknown
+): Promise<void> {
+  const patch = sanitizeAiTraveller(raw);
+  if (!patch) return;
+  try {
+    const res = await updateTraveller({ organizationId, contactId, patch, writer: "ia" });
+    if (res && res.changed.length) {
+      publish(organizationId, {
+        type: "conversation.updated",
+        data: { conversation: { id: conversationId } },
+      });
+    }
+  } catch (err) {
+    console.warn("[agente] no se pudo guardar el File del pasajero", err);
+  }
+}
+
 async function appendLeadNote(
   organizationId: string,
   contactId: string,
@@ -1140,4 +1441,14 @@ async function appendLeadNote(
       updatedAt: new Date(),
     })
     .where(eq(schema.contact.id, contact.id));
+}
+
+/** 028 — Trato que pide la etiqueta de relación del contacto (null = el de siempre). */
+async function loadRelationTone(organizationId: string, contactId: string): Promise<string | null> {
+  const [row] = await getDb()
+    .select({ relation: schema.contact.relation })
+    .from(schema.contact)
+    .where(scoped(schema.contact.organizationId, organizationId, eq(schema.contact.id, contactId)))
+    .limit(1);
+  return row?.relation ? (RELATION_TONE[row.relation] ?? null) : null;
 }

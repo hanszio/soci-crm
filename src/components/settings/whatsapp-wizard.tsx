@@ -24,7 +24,7 @@ type Connection = {
   tokenLast4: string;
   /** 026: coexistencia con la app WhatsApp Business. */
   coexistence?: {
-    onboardingMode: "manual" | "coexistence";
+    onboardingMode: "manual" | "coexistence" | "embedded";
     disconnection: { event: string; reason: string | null } | null;
   };
 };
@@ -163,6 +163,9 @@ function EmbeddedSignupCard({
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** 027: qué alta está en curso (número de la app o número nuevo). */
+  const [mode, setMode] = useState<"coexistence" | "new">("coexistence");
+  const modeRef = useRef<"coexistence" | "new">("coexistence");
   const pending = useRef<{
     code?: string;
     wabaId?: string;
@@ -188,6 +191,7 @@ function EmbeddedSignupCard({
         wabaId,
         ...(phoneNumberId ? { phoneNumberId } : {}),
         ...(brandId ? { brandId } : {}),
+        mode: modeRef.current,
       }),
     }).catch(() => null);
     setBusy(false);
@@ -221,7 +225,16 @@ function EmbeddedSignupCard({
         return;
       }
       if (msg?.type !== "WA_EMBEDDED_SIGNUP") return;
-      if (msg.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING") {
+      if (msg.event === "FINISH_ONLY_WABA") {
+        // Creó la cuenta pero no agregó número: no hay qué conectar.
+        pending.current = {};
+        setBusy(false);
+        setError("Meta creó la cuenta de WhatsApp, pero no se agregó ningún número. Vuelve a intentarlo y agrega el número.");
+      } else if (
+        msg.event === "FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING" ||
+        // 027: alta de un número nuevo.
+        msg.event === "FINISH"
+      ) {
         // v5 manda `messaging_account_ids`; versiones previas, `waba_id`.
         pending.current.wabaId =
           msg.data?.waba_id ?? msg.data?.messaging_account_ids?.[0];
@@ -261,8 +274,10 @@ function EmbeddedSignupCard({
 
   if (!config) return null;
 
-  function start() {
+  function start(next: "coexistence" | "new") {
     if (!window.FB || !config) return;
+    modeRef.current = next;
+    setMode(next);
     pending.current = {};
     setError(null);
     setBusy(true);
@@ -283,7 +298,8 @@ function EmbeddedSignupCard({
         extras: {
           version: "v5",
           setup: {},
-          featureType: "whatsapp_business_app_onboarding",
+          // Sin featureType Meta abre el alta estándar (número nuevo).
+          ...(next === "coexistence" ? { featureType: "whatsapp_business_app_onboarding" } : {}),
         },
       }
     );
@@ -292,17 +308,25 @@ function EmbeddedSignupCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Número que ya usas en WhatsApp Business</CardTitle>
+        <CardTitle>Conectar con Meta</CardTitle>
         <CardDescription>
-          El número sigue funcionando en la app del teléfono y además aquí. Ten
-          el teléfono a mano: tendrás que confirmar el alta desde la app.
+          Con tu propia cuenta de Meta Business. Si el número ya está en la app
+          WhatsApp Business, sigue funcionando en el teléfono y además aquí: ten
+          el teléfono a mano para confirmar. Un número nuevo queda solo en Soci
+          (no debe estar en ninguna app de WhatsApp) y recibirás un código por SMS
+          o llamada para verificarlo.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         {error && <p className="text-sm text-destructive">{error}</p>}
-        <Button disabled={!ready || busy} onClick={start}>
-          {busy ? "Esperando a Meta…" : "Conectar un número que ya uso en WhatsApp Business"}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button disabled={!ready || busy} onClick={() => start("coexistence")}>
+            {busy && mode === "coexistence" ? "Esperando a Meta…" : "Conectar un número que ya uso en WhatsApp Business"}
+          </Button>
+          <Button variant="outline" disabled={!ready || busy} onClick={() => start("new")}>
+            {busy && mode === "new" ? "Esperando a Meta…" : "Conectar un número nuevo"}
+          </Button>
+        </div>
       </CardContent>
     </Card>
   );

@@ -85,6 +85,39 @@ describe("Embedded Signup (026)", () => {
     expect(sync).toHaveBeenCalledWith("org_1", "br_1");
   });
 
+  it("número nuevo (027): registra con un PIN de 6 dígitos, lo guarda y no pide historial", async () => {
+    const calls: { url: string; body: string | null }[] = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      calls.push({ url, body: typeof init?.body === "string" ? init.body : null });
+      return inner(url, init);
+    });
+    const route = await import("@/app/api/settings/whatsapp/embedded/route");
+    const res = await route.POST(post({ code: "abc", wabaId: "WABA2", phoneNumberId: "PN-NEW", mode: "new" }));
+    expect(res.status).toBe(200);
+    const reg = calls.find((c) => c.url.endsWith("/PN-NEW/register"));
+    expect(reg).toBeTruthy();
+    const pin = JSON.parse(reg!.body!).pin as string;
+    expect(pin).toMatch(/^\d{6}$/);
+    expect(await res.text()).not.toContain(pin);
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({ phoneNumberId: "PN-NEW", onboardingMode: "embedded", pin })
+    );
+    expect(sync).not.toHaveBeenCalled();
+  });
+
+  it("coexistencia nunca llama a /register", async () => {
+    const calls: string[] = [];
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      calls.push(url);
+      return inner(url, init);
+    });
+    const route = await import("@/app/api/settings/whatsapp/embedded/route");
+    expect((await route.POST(post({ code: "abc", wabaId: "WABA1" }))).status).toBe(200);
+    expect(calls.some((u) => u.endsWith("/register"))).toBe(false);
+  });
+
   it("un código vencido no guarda nada", async () => {
     const route = await import("@/app/api/settings/whatsapp/embedded/route");
     const res = await route.POST(post({ code: "abc-invalid", wabaId: "WABA1" }));

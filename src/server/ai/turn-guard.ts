@@ -7,9 +7,12 @@ import type { AgentActionType } from "@/server/ai/actions";
 import {
   checkOutbound,
   correctiveNote,
+  promisesFollowUp,
   type OutboundContext,
   type OutboundRule,
 } from "@/server/ai/output-guard";
+
+import type { Ficha } from "@/server/guard/schedule";
 
 export type GuardMode = "off" | "shadow" | "on";
 
@@ -95,6 +98,10 @@ export function buildOutboundContext(input: {
   hasActiveBooking: boolean;
   allowedDomains: string[];
   maxChars: number;
+  /** 030 — Agente en modo persona. */
+  humanPersona?: boolean;
+  /** 030 — La ficha del tour del que se habla (`focusFicha`). */
+  focusFicha?: Ficha | null;
 }): OutboundContext {
   const allowed = [...input.allowedDomains];
   for (const host of hostsIn(input.knowledge)) if (!allowed.includes(host)) allowed.push(host);
@@ -111,6 +118,28 @@ export function buildOutboundContext(input: {
     allowedDomains: allowed,
     meetingHosts: input.agenda ? [...MEETING_HOSTS] : [],
     maxChars: input.maxChars,
+    humanPersona: input.humanPersona === true,
+    focusFicha: input.focusFicha ?? null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 030 — Modo persona
+// ---------------------------------------------------------------------------
+
+/**
+ * En modo persona no hay «un asesor» que siga después: quien promete preparar
+ * la cotización o enviar el formulario es la misma persona, desde el sistema.
+ * Una respuesta que deja algo así pendiente se convierte en traspaso, con la
+ * misma frase como despedida, para que la persona lo vea y no quede colgado.
+ */
+export function personaFollowUp(action: AgentActionType): AgentActionType {
+  if (action.action !== "reply" || !promisesFollowUp(action.text)) return action;
+  return {
+    action: "handoff",
+    reason: "dejó algo pendiente para seguir",
+    farewell: action.text,
+    ...(action.traveller !== undefined ? { traveller: action.traveller } : {}),
   };
 }
 

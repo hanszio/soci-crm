@@ -44,6 +44,8 @@ externas: el trabajo en segundo plano (agente, Laboratorio) es in-process.
 | La agenda (horarios, huecos, citas) | `src/server/agenda/` — detrás de la bandera `AGENDA` (`flag.ts`) |
 | Cómo se entrega la reunión (Zoom, Meet…) | `src/server/agenda/connectors/` + catálogo en `src/lib/agenda-connectors.ts` · guía: [docs/agenda-conectores.md](docs/agenda-conectores.md) |
 | La atribución de anuncios y el reporte a Meta | `src/server/attribution/` — detrás de la bandera `ATRIBUCION` (`flag.ts`) + `src/lib/meta/capi.ts` · guía: [docs/atribucion-capi.md](docs/atribucion-capi.md) |
+| La extensión de Chrome para WhatsApp Web (atender sin la API, campañas y conocimiento; licencia por empresa; bandera `WA_WEB_EXT`) | `extension/soci-whatsapp-web/` · `src/server/waweb/` (tokens, licencia, campañas, envío y conversación espejo en el sandbox) · `src/lib/waweb/compose.ts` · `src/app/api/waweb/*` (extensión) · `src/app/api/waweb-campaigns/*` + `src/components/campaigns/` (`/campaigns`) · `src/app/api/platform/waweb-licenses` · guía: [docs/extension-whatsapp-web.md](docs/extension-whatsapp-web.md) |
+| El asistente personal por MCP (Hermes, Claude… leen, redactan y envían por WhatsApp Web; bandera `ASISTENTE_MCP`) | `src/server/assistant/` · `src/app/api/waweb/asistente/route.ts` · guía: [docs/asistente-mcp.md](docs/asistente-mcp.md) |
 | UI | `src/components/` + `src/app/(app)/` |
 
 Los mocks del entorno de pruebas viven en `src/app/api/dev/` (wa-mock +
@@ -98,8 +100,8 @@ Ver `.env.example` (cada una con guía inline). Las claves: `APP_BASE_URL`,
 
 ```bash
 OPENROUTER_API_TOKEN=sk-or-...
-OPENROUTER_MODEL=anthropic/claude-sonnet-4.5
-OPENROUTER_JUDGE_MODEL=anthropic/claude-haiku-4.5   # opcional: juez más barato
+OPENROUTER_MODEL=anthropic/claude-sonnet-5.6
+OPENROUTER_JUDGE_MODEL=anthropic/claude-haiku-5.5   # opcional: juez más barato
 ```
 
 Para el self-test local existe además el modo de pruebas interno (mocks) —

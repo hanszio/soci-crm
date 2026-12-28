@@ -1,6 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { countryFlag, countryName } from "@/lib/countries";
+import {
+  NationalityFilter,
+  countNationalities,
+  useNationalityFilter,
+} from "@/components/nationality-filter";
+import { TagChips, TagFilter, countTags, useTagFilter } from "@/components/tag-filter";
+import { useState } from "react";
+import { useCachedJson } from "@/lib/client-cache";
 import Link from "next/link";
 import {
   DndContext,
@@ -44,7 +52,7 @@ export type BoardLead = {
   stageId: string;
   position: number;
   lastActivityAt: string | null;
-  contact: { id: string; name: string; phone: string | null };
+  contact: { id: string; name: string; phone: string | null; nationality?: string | null; tags?: string[] };
   conversationId: string | null;
   amountCents: number | null;
   currency: string | null;
@@ -55,10 +63,23 @@ export type BoardLead = {
   house?: HouseDto;
 };
 
-export function PipelineClient() {
-  const [stages, setStages] = useState<StageDto[]>([]);
-  const [currency, setCurrency] = useState("MXN");
-  const [leads, setLeads] = useState<BoardLead[]>([]);
+type Board = { stages: StageDto[]; leads: BoardLead[]; currency?: string };
+
+const NO_STAGES: StageDto[] = [];
+const NO_LEADS: BoardLead[] = [];
+
+export function PipelineClient({ initialData }: { initialData?: Board } = {}) {
+  // Caché del navegador: volver al Pipeline pinta el último tablero al
+  // instante y lo revalida por detrás.
+  const { data: board, refresh: refetch, mutate } = useCachedJson<Board>("/api/pipeline/board", {
+    initialData,
+  });
+  const stages = board?.stages ?? NO_STAGES;
+  const leads = board?.leads ?? NO_LEADS;
+  const currency = board?.currency ?? "MXN";
+  /** Cambio optimista de las tarjetas, sobre la entrada de la caché. */
+  const setLeads = (fn: (prev: BoardLead[]) => BoardLead[]) =>
+    mutate((prev) => (prev ? { ...prev, leads: fn(prev.leads) } : prev));
   const [activeLead, setActiveLead] = useState<BoardLead | null>(null);
   const [managing, setManaging] = useState(false);
   /** Arrastre hacia una etapa perdida, esperando el motivo. */
@@ -78,28 +99,18 @@ export function PipelineClient() {
   const abierto = leads.find((l) => l.id === abiertoId) ?? null;
   const { brands, multi } = useBrands();
   const brandFilter = useBrandFilter(brands);
-  const visibles = leads.filter((l) => brandFilter.visible(l.brand?.id));
+  const natFilter = useNationalityFilter();
+  const byBrand = leads.filter((l) => brandFilter.visible(l.brand?.id));
+  const natCounts = countNationalities(byBrand.map((l) => l.contact.nationality));
+  const tagFilter = useTagFilter();
+  const tagCounts = countTags(byBrand.map((l) => l.contact.tags));
+  const visibles = byBrand.filter(
+    (l) => natFilter.visible(l.contact.nationality) && tagFilter.visible(l.contact.tags)
+  );
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } })
   );
-
-  const refetch = useCallback(async () => {
-    const res = await fetch("/api/pipeline/board").catch(() => null);
-    if (!res?.ok) return;
-    const data = (await res.json()) as {
-      stages: StageDto[];
-      leads: BoardLead[];
-      currency?: string;
-    };
-    if (data.currency) setCurrency(data.currency);
-    setStages(data.stages);
-    setLeads(data.leads);
-  }, []);
-
-  useEffect(() => {
-    void refetch();
-  }, [refetch]);
 
   function onDragStart(event: DragStartEvent) {
     const lead = leads.find((l) => l.id === event.active.id);
@@ -199,13 +210,29 @@ export function PipelineClient() {
         </Button>
       </header>
 
-      {multi && brands && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 sm:px-6">
-          <BrandFilter
-            brands={brands}
-            selected={brandFilter.selected}
-            onToggle={brandFilter.toggle}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5 sm:px-6">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {multi && brands && (
+            <BrandFilter
+              brands={brands}
+              selected={brandFilter.selected}
+              onToggle={brandFilter.toggle}
+            />
+          )}
+          <NationalityFilter
+            counts={natCounts}
+            selected={natFilter.selected}
+            onToggle={natFilter.toggle}
+            onClear={natFilter.clear}
           />
+          <TagFilter
+            counts={tagCounts}
+            selected={tagFilter.selected}
+            onToggle={tagFilter.toggle}
+            onClear={tagFilter.clear}
+          />
+        </div>
+        {multi && brands && (
           <BoardTotals
             brands={brands.filter((b) => brandFilter.visible(b.id))}
             leads={visibles.filter(
@@ -213,8 +240,8 @@ export function PipelineClient() {
             )}
             currency={currency}
           />
-        </div>
-      )}
+        )}
+      </div>
 
       {/* El tablero se arrastra en horizontal; en el teléfono cada columna
           se detiene en su sitio (snap) para no quedar a medio camino. */}
@@ -524,9 +551,15 @@ function LeadCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <p className="truncate text-sm font-semibold">{lead.contact.name}</p>
+            {lead.contact.nationality && (
+              <span className="shrink-0 text-xs" title={countryName(lead.contact.nationality)}>
+                {countryFlag(lead.contact.nationality)}
+              </span>
+            )}
             {lead.priority && <PriorityBadge value={lead.priority} />}
           </div>
           <HouseBadge house={lead.house} />
+          <TagChips tags={lead.contact.tags} className="mt-0.5" />
           {showBrand && (
             <BrandChip brand={lead.brand} showName className="max-w-full text-[11px] text-text-2" />
           )}

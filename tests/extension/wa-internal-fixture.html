@@ -1,0 +1,114 @@
+<!--
+  Módulos internos falsos de WhatsApp Web para probar content/wa-bridge.js
+  (spec 028). El self-test lo inserta en el <head> de wa-fixture.html y lo sirve
+  en /interno: así el DOM de siempre (panel, chat abierto) convive con un
+  `window.require` que imita lo comprobado en el WhatsApp real:
+  - WAWebCollections: Chat / Msg / Contact con get, getModelsArray, on("add").
+  - Las llaves de mensaje NO traen `_serialized`: se leen con `toString()`.
+  - Los chats individuales viven en @lid; el teléfono sale de Contact.phoneNumber.
+  - sendTextMsgToChat(chat, texto) no devuelve el mensaje: el puente lo
+    reconoce por su eco en Msg "add".
+  `?sin=Modulo1,Modulo2` hace que esos módulos no existan (modo pantalla).
+  Ayudas para la prueba en `window.__fake`.
+-->
+<script>
+  (() => {
+    const missing = new Set((new URLSearchParams(location.search).get("sin") ?? "").split(",").filter(Boolean));
+    let serial = 0;
+    const nextId = () => `3EB0${(++serial).toString(16).toUpperCase().padStart(8, "0")}`;
+
+    function wid(serialized) {
+      const [user, server] = serialized.split("@");
+      return { user, server, _serialized: serialized, toString: () => serialized };
+    }
+    const serOf = (value) => (typeof value === "string" ? value : value?._serialized);
+
+    function msgKey(fromMe, remote, id) {
+      // Como el real: claves `fromMe`, `remote`, `id`, sin `_serialized`.
+      return { fromMe, remote, id, toString: () => `${fromMe}_${remote._serialized}_${id}` };
+    }
+
+    function collection(models = new Map()) {
+      const listeners = {};
+      return {
+        models,
+        get: (id) => models.get(serOf(id)),
+        getModelsArray: () => [...models.values()],
+        on(event, fn) {
+          (listeners[event] ??= []).push(fn);
+        },
+        emit(event, ...args) {
+          for (const fn of listeners[event] ?? []) fn(...args);
+        },
+        put(model) {
+          models.set(serOf(model.id), model);
+          return model;
+        },
+      };
+    }
+
+    const Contact = collection();
+    const Chat = collection();
+    const Msg = collection();
+
+    function addChat(id, { name = null, phone = null } = {}) {
+      const chat = Chat.put({ id: wid(id), name });
+      Contact.put({ id: wid(id), name, pushname: name, phoneNumber: phone ? wid(`${phone}@c.us`) : undefined });
+      return chat;
+    }
+
+    addChat("111222333444555@lid", { name: "Cliente Canal", phone: "51999000111" });
+    addChat("51999000222@c.us", { name: "Cliente Clásico" });
+    addChat("123456789-987654@g.us", { name: "Grupo de prueba" });
+
+    Chat.getLatestChatForWid = (w) => {
+      const pn = serOf(w);
+      return Chat.get(pn) ?? Contact.getModelsArray().map((c) => (serOf(c.phoneNumber) === pn ? Chat.get(c.id) : null)).find(Boolean);
+    };
+
+    /** Lo que «salió» por sendTextMsgToChat: `{ chatId, text, waId }`. */
+    const sent = [];
+
+    function newMsg({ chatId, fromMe = false, type = "chat", body = "", caption, isNewMsg = true, t = Math.floor(Date.now() / 1000), notifyName }) {
+      const remote = wid(chatId);
+      const msg = { id: msgKey(fromMe, remote, nextId()), isNewMsg, t, type, body, caption, notifyName };
+      Msg.models.set(String(msg.id), msg);
+      return msg;
+    }
+
+    const modules = {
+      WAWebCollections: { Chat, Msg, Contact },
+      WAWebSendTextMsgChatAction: {
+        async sendTextMsgToChat(chat, text) {
+          await new Promise((r) => setTimeout(r, 50));
+          const msg = newMsg({ chatId: serOf(chat.id), fromMe: true, body: text });
+          sent.push({ chatId: serOf(chat.id), text, waId: String(msg.id) });
+          Msg.emit("add", msg, Msg, {});
+          return { messageSendResult: "OK" };
+        },
+      },
+      WAWebWidFactory: { createWid: wid },
+      WAWebFindChatAction: {
+        findExistingChat: async (w) => Chat.getLatestChatForWid(w) ?? null,
+        findOrCreateLatestChat: async (w) => ({ chat: Chat.getLatestChatForWid(w) ?? addChat(serOf(w)), created: true }),
+      },
+      WAWebApiContact: { getPhoneNumber: (w) => Contact.get(w)?.phoneNumber ?? null },
+      WAWebUserPrefsMeUser: { getMaybeMePnUser: () => wid("51900000000@c.us"), getMaybeMeLidUser: () => wid("999888777666@lid") },
+    };
+
+    window.require = (name) => {
+      if (missing.has(name) || !(name in modules)) throw new Error(`Requiring unknown module "${name}"`);
+      return modules[name];
+    };
+
+    window.__fake = {
+      sent,
+      /** Emite un mensaje nuevo (o de historial con `isNewMsg: false`) y devuelve su waId. */
+      incoming(options) {
+        const msg = newMsg(options);
+        Msg.emit("add", msg, Msg, {});
+        return String(msg.id);
+      },
+    };
+  })();
+</script>

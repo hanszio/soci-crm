@@ -121,6 +121,14 @@ export const brand = pgTable(
      * con la ventana cerrada no se le recuerda (queda anotado en el lead).
      */
     serviceReminderTemplate: text("service_reminder_template"),
+    /**
+     * 028 — Por dónde sale y entra el WhatsApp de la marca. `api`: Cloud API
+     * de Meta (lo de siempre). `web`: la extensión de WhatsApp Web hace de
+     * canal; los envíos van a `waweb_outbox` y la marca jamás llama a Meta.
+     */
+    whatsappTransport: text("whatsapp_transport", { enum: ["api", "web"] })
+      .notNull()
+      .default("api"),
     archivedAt: timestamp("archived_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -173,9 +181,24 @@ export const invitation = pgTable("invitation", {
     .references(() => user.id, { onDelete: "cascade" }),
 });
 
+/** 024 — File del pasajero. */
+export const TREATMENTS = ["sr", "sra", "srta", "dr", "dra"] as const;
+export const NATIONALITY_SOURCES = ["cliente", "manual", "telefono"] as const;
+export const TRIP_STATUSES = ["confirmado", "realizado", "cancelado"] as const;
+export type TravellerExtra = {
+  dieta?: string;
+  alergias?: string;
+  condicionFisica?: string;
+  preferencias?: string;
+};
+
 /* ============================================================
  * Dominio (toda tabla lleva organization_id NOT NULL + índice org-first)
  * ============================================================ */
+
+/** 028 — Etiquetas de relación (ver `lib/relations`). */
+export { CONTACT_RELATIONS, type ContactRelation } from "@/lib/relations";
+import { CONTACT_RELATIONS } from "@/lib/relations";
 
 export const contact = pgTable(
   "contact",
@@ -229,6 +252,44 @@ export const contact = pgTable(
     source: text("source", {
       enum: ["anuncio", "organico", "referido", "conocido", "otro"],
     }),
+    /*
+     * 024 — File del pasajero: datos del titular con forma fija, para poder
+     * filtrar y contar (la `ficha` libre sigue existiendo como "Otros datos").
+     */
+    treatment: text("treatment", { enum: TREATMENTS }),
+    firstName: text("first_name"),
+    lastName: text("last_name"),
+    /** ISO 3166-1 alfa-2 en mayúsculas (`PE`, `BR`…). */
+    nationality: text("nationality"),
+    /** cliente = lo dijo en el chat (IA) · manual = el asesor (manda) · telefono = sugerencia aceptada. */
+    nationalitySource: text("nationality_source", { enum: NATIONALITY_SOURCES }),
+    email: text("email"),
+    preferredLanguage: text("preferred_language", { enum: ["es", "en", "pt"] }),
+    /** Salud y preferencias (dieta, alergias…). Forma validada en `lib/traveller`. */
+    traveller: jsonb("traveller").$type<TravellerExtra>(),
+    /** Qué campos escribió una persona: la IA no los pisa. */
+    travellerManual: jsonb("traveller_manual").$type<string[]>(),
+    /**
+     * 027 — Etiquetas libres (en minúsculas) para filtrar en Contactos,
+     * Pipeline y Bandeja. La importación de leads pone `formulario` (y
+     * `seguimiento` a quien ya había escrito). Ver `lib/tags`.
+     */
+    tags: text("tags")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** 027 — Baja de correo (enlace o un clic). Aparte de la de WhatsApp (`optedOutAt`). */
+    emailOptedOutAt: timestamp("email_opted_out_at"),
+    /**
+     * 028 — Relación con el negocio; la pone una persona (la IA solo propone).
+     * Decide el trato del agente y si conversa. Nulo = sin etiqueta.
+     */
+    relation: text("relation", { enum: CONTACT_RELATIONS }),
+    /**
+     * 029 — El asistente personal (MCP) puede escribirle sin pedir
+     * confirmación. Lo marca una persona; por defecto todo envío se confirma.
+     */
+    assistantDirect: boolean("assistant_direct").notNull().default(false),
     archivedAt: timestamp("archived_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
@@ -243,6 +304,40 @@ export const contact = pgTable(
     ),
     index("contact_org_wa_user_id_idx").on(t.organizationId, t.waUserId),
     index("contact_org_name_idx").on(t.organizationId, t.name),
+    index("contact_org_nationality_idx").on(t.organizationId, t.nationality),
+    // 027: filtro por etiqueta (`tags && array[...]`).
+    index("contact_tags_gin").using("gin", t.tags),
+  ]
+);
+
+/** 024 — Un viaje del pasajero. El lead es la oportunidad activa; el viaje queda en historia. */
+export const trip = pgTable(
+  "trip",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id").references(() => brand.id),
+    contactId: text("contact_id")
+      .notNull()
+      .references(() => contact.id, { onDelete: "cascade" }),
+    leadId: text("lead_id").references(() => lead.id, { onDelete: "set null" }),
+    title: text("title"),
+    startDate: date("start_date", { mode: "string" }).notNull(),
+    endDate: date("end_date", { mode: "string" }),
+    pax: integer("pax"),
+    amountCents: integer("amount_cents"),
+    currency: text("currency"),
+    status: text("status", { enum: TRIP_STATUSES }).notNull().default("confirmado"),
+    details: jsonb("details").$type<Record<string, unknown>>(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("trip_org_contact_idx").on(t.organizationId, t.contactId, t.startDate),
+    // Un viaje por lead y fecha de inicio: sincronizar dos veces no duplica.
+    uniqueIndex("trip_lead_start_uq").on(t.leadId, t.startDate),
   ]
 );
 
@@ -490,8 +585,17 @@ export const conversation = pgTable(
         "manual_reply",
         "cita_agendada",
         "borrar_datos",
+        // pais_restringido = Meta no deja escribir a ese país (130497).
+        "pais_restringido",
+        // relacion = la etiqueta del contacto (conflicto, amigo…) pide que lo atienda una persona (028).
+        "relacion",
       ],
     }),
+    /**
+     * 030 — Reporte para quien sigue tras el traspaso: qué quiere el cliente,
+     * qué se le dijo y qué falta. Lo redacta el agente al pasar la conversación.
+     */
+    handoffSummary: text("handoff_summary"),
     lastInboundAt: timestamp("last_inbound_at"),
     lastMessageAt: timestamp("last_message_at"),
     unreadCount: integer("unread_count").notNull().default(0),
@@ -633,9 +737,17 @@ export const metaCredentials = pgTable(
      * 026 — Cómo se dio de alta el número: `manual` (número solo de la API) o
      * `coexistence` (el número sigue en la app WhatsApp Business del teléfono).
      */
-    onboardingMode: text("onboarding_mode", { enum: ["manual", "coexistence"] })
+    onboardingMode: text("onboarding_mode", { enum: ["manual", "coexistence", "embedded"] })
       .notNull()
       .default("manual"),
+    /**
+     * 027 — PIN de verificación en dos pasos con el que Soci registró un
+     * número nuevo dado de alta por Embedded Signup (`embedded`). Meta puede
+     * pedirlo después; se guarda cifrado como el token. Nulo en los demás modos.
+     */
+    pinCipher: text("pin_cipher"),
+    pinIv: text("pin_iv"),
+    pinTag: text("pin_tag"),
     /**
      * 026 — Estado de la sincronización de coexistencia (contactos e
      * historial, una sola vez cada una, plazo de 24 h) y la última
@@ -787,9 +899,30 @@ export const agentProfile = pgTable(
     formality: text("formality", { enum: ["usted", "tu"] })
       .notNull()
       .default("usted"),
+    /**
+     * 026 — Oficio del rubro que se suma al prompt como REFERENCIA (no voz):
+     * `turismo` agrega lo aprendido de conversaciones reales de agencias.
+     * `general` no agrega nada (el prompt queda como antes).
+     */
+    playbook: text("playbook", { enum: ["general", "turismo"] })
+      .notNull()
+      .default("general"),
+    /**
+     * 026 — Calidez de base de ESTA marca. El agente la ajusta según la
+     * procedencia y la forma de escribir del cliente, sin bajar de la cortesía.
+     */
+    warmth: text("warmth", { enum: ["sobria", "equilibrada", "calida"] })
+      .notNull()
+      .default("equilibrada"),
     jevMode: text("jev_mode", { enum: ["off", "shadow", "on"] })
       .notNull()
       .default("off"),
+    /**
+     * 030 — El agente es una persona del equipo (p. ej. Herminia) y no «el
+     * asistente»: habla siempre en primera persona y nunca de «un asesor»;
+     * quien sigue tras el traspaso es esa misma persona, con el reporte.
+     */
+    humanPersona: boolean("human_persona").notNull().default(false),
     /** Retraso "humano" antes de contestar, en segundos (T1.2). */
     delayMinSec: integer("delay_min_sec").notNull().default(10),
     delayMaxSec: integer("delay_max_sec").notNull().default(300),
@@ -1401,3 +1534,449 @@ export const agentJob = pgTable(
   ]
 );
 export * from "./schema/guard";
+
+/* ============================================================
+ * 027 — Leads de formulario (CSV de Meta → WhatsApp + correo)
+ * ============================================================ */
+
+export const LEAD_IMPORT_STATUSES = ["activo", "pausado", "terminado"] as const;
+/** Estado de cada canal en una fila importada. */
+export const LEAD_SEND_STATUSES = ["pendiente", "enviado", "saltado", "fallo", "no_aplica"] as const;
+export type LeadSendStatus = (typeof LEAD_SEND_STATUSES)[number];
+
+/** Asignación de columnas guardada con la importación (ver `lib/lead-csv`). */
+export type LeadImportMapping = {
+  /** Cabecera del CSV → campo del lead (`ignore` = no se usa). */
+  columns: Record<string, string>;
+  /** Formularios de Meta del archivo: con ellos se recupera la asignación la próxima vez. */
+  formIds?: string[];
+};
+
+/** De dónde sale cada variable `{{n}}` de la plantilla de WhatsApp. */
+export type LeadTemplateVar =
+  | { source: "firstName" | "agentName" | "brandName" | "trip" }
+  | { source: "literal"; value: string };
+
+/** Lo que se leyó de una fila del CSV (y que alimenta los textos del envío). */
+export type LeadRowData = {
+  line: number;
+  name: string | null;
+  firstName: string | null;
+  lastName: string | null;
+  email: string | null;
+  phone: string | null;
+  country: string | null;
+  nationality: string | null;
+  days: string | null;
+  language: "es" | "en" | "pt";
+  metaLeadId?: string | null;
+  createdTime?: string | null;
+  campaignId?: string | null;
+  campaignName?: string | null;
+  adsetId?: string | null;
+  adsetName?: string | null;
+  adId?: string | null;
+  adName?: string | null;
+  formId?: string | null;
+  formName?: string | null;
+  platform?: string | null;
+  extra?: Record<string, string>;
+};
+
+export const leadImport = pgTable(
+  "lead_import",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id),
+    fileName: text("file_name").notNull(),
+    formLanguage: text("form_language", { enum: ["es", "en", "pt"] }),
+    mapping: jsonb("mapping").$type<LeadImportMapping>().notNull(),
+    /** Nombre de la plantilla de WhatsApp; la variante por idioma se elige al enviar. Nulo = sin WhatsApp. */
+    templateName: text("template_name"),
+    templateVars: jsonb("template_vars").$type<LeadTemplateVar[]>().notNull().default(sql`'[]'::jsonb`),
+    sendEmail: boolean("send_email").notNull().default(false),
+    extraTags: text("extra_tags").array().notNull().default(sql`'{}'::text[]`),
+    status: text("status", { enum: LEAD_IMPORT_STATUSES }).notNull().default("activo"),
+    total: integer("total").notNull().default(0),
+    created: integer("created").notNull().default(0),
+    existing: integer("existing").notNull().default(0),
+    invalid: integer("invalid").notNull().default(0),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("lead_import_org_created_idx").on(t.organizationId, t.createdAt),
+    index("lead_import_org_brand_idx").on(t.organizationId, t.brandId),
+  ]
+);
+
+export const leadImportRow = pgTable(
+  "lead_import_row",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    importId: text("import_id")
+      .notNull()
+      .references(() => leadImport.id, { onDelete: "cascade" }),
+    /** Id del lead de Meta sin `l:`; si no viene, sha1(teléfono|email|formulario|fecha). */
+    rowKey: text("row_key").notNull(),
+    contactId: text("contact_id").references(() => contact.id, { onDelete: "set null" }),
+    data: jsonb("data").$type<LeadRowData>().notNull(),
+    waStatus: text("wa_status", { enum: LEAD_SEND_STATUSES }).notNull(),
+    waReason: text("wa_reason"),
+    /** Id interno (`msg_…`) del mensaje de plantilla enviado. */
+    waMessageId: text("wa_message_id"),
+    emailStatus: text("email_status", { enum: LEAD_SEND_STATUSES }).notNull(),
+    emailReason: text("email_reason"),
+    /** Reintentos automáticos del correo (el WhatsApp fallido se reintenta a mano). */
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at"),
+    /** Cuándo salió la plantilla de WhatsApp (cuenta para el tope diario). */
+    sentAt: timestamp("sent_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    // Por empresa, no por importación: reimportar el mismo lead no reenvía.
+    uniqueIndex("lead_import_row_org_key_uq").on(t.organizationId, t.rowKey),
+    index("lead_import_row_import_idx").on(t.importId, t.createdAt),
+    index("lead_import_row_org_contact_idx").on(t.organizationId, t.contactId),
+  ]
+);
+
+/** 027 — Conector opcional `EMAIL`: SMTP de la marca (contraseña cifrada como `EncryptedValue`). */
+export const brandEmail = pgTable("brand_email", {
+  brandId: text("brand_id")
+    .primaryKey()
+    .references(() => brand.id, { onDelete: "cascade" }),
+  organizationId: text("organization_id")
+    .notNull()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  host: text("host").notNull(),
+  port: integer("port").notNull().default(587),
+  secure: boolean("secure").notNull().default(false),
+  username: text("username").notNull(),
+  passwordCipher: text("password_cipher").notNull(),
+  passwordIv: text("password_iv").notNull(),
+  passwordTag: text("password_tag").notNull(),
+  fromName: text("from_name").notNull(),
+  fromEmail: text("from_email").notNull(),
+  replyTo: text("reply_to"),
+  enabled: boolean("enabled").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/** 027 — Texto de un correo por marca, clave e idioma. Sin fila ⇒ el de `server/email/defaults`. */
+export const emailTemplate = pgTable(
+  "email_template",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    language: text("language", { enum: ["es", "en", "pt"] }).notNull(),
+    subject: text("subject").notNull(),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("email_template_brand_key_lang_uq").on(t.brandId, t.key, t.language)]
+);
+
+/**
+ * Conector opcional `WA_WEB_EXT`: token personal con el que la extensión de
+ * WhatsApp Web se autentica ante una marca. Solo se guarda el hash SHA-256;
+ * el valor en claro se muestra una vez y no se puede recuperar.
+ */
+export const waWebToken = pgTable(
+  "wa_web_token",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    /** De quién es. Borrar al usuario borra sus tokens. */
+    userId: text("user_id").references(() => user.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    tokenHash: text("token_hash").notNull().unique(),
+    lastUsedAt: timestamp("last_used_at"),
+    revokedAt: timestamp("revoked_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("wa_web_token_org_idx").on(t.organizationId)]
+);
+
+/* ============================================================
+ * Campañas de WhatsApp Web (mismo conector opcional `WA_WEB_EXT`). Soci guarda
+ * y decide; la extensión reclama un destinatario, lo envía y reporta.
+ * ============================================================ */
+
+export const WAWEB_CAMPAIGN_STATUSES = ["borrador", "activa", "pausada", "terminada", "cancelada"] as const;
+export type WaWebCampaignStatus = (typeof WAWEB_CAMPAIGN_STATUSES)[number];
+export const WAWEB_RECIPIENT_STATUSES = ["pendiente", "en_curso", "enviado", "fallido", "omitido"] as const;
+export type WaWebRecipientStatus = (typeof WAWEB_RECIPIENT_STATUSES)[number];
+export const WAWEB_RECIPIENT_REASONS = [
+  "baja",
+  "numero_invalido",
+  "bloqueado",
+  "duplicado",
+  "error",
+  "cancelado",
+] as const;
+export type WaWebRecipientReason = (typeof WAWEB_RECIPIENT_REASONS)[number];
+
+export const waWebCampaign = pgTable(
+  "waweb_campaign",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    status: text("status", { enum: WAWEB_CAMPAIGN_STATUSES }).notNull().default("borrador"),
+    greetings: jsonb("greetings").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    /** Puede estar vacío en un borrador; para iniciar hace falta al menos uno. */
+    bodies: jsonb("bodies").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    /** `junto`: saludo + salto + cuerpo en un mensaje · `separado`: dos mensajes. */
+    textMode: text("text_mode", { enum: ["junto", "separado"] }).notNull().default("junto"),
+    captionMode: text("caption_mode", { enum: ["texto_aparte", "comentario_del_primer_adjunto"] })
+      .notNull()
+      .default("texto_aparte"),
+    delayMinSec: integer("delay_min_sec").notNull().default(45),
+    delayMaxSec: integer("delay_max_sec").notNull().default(120),
+    typingSim: boolean("typing_sim").notNull().default(true),
+    /** Envíos en 24 h del token que ejecuta, sumando todas sus campañas. */
+    dailyCap: integer("daily_cap").notNull().default(40),
+    /** Se envía en `[windowStartHour, windowEndHour)` de `timezone`. */
+    windowStartHour: integer("window_start_hour").notNull().default(9),
+    windowEndHour: integer("window_end_hour").notNull().default(20),
+    timezone: text("timezone").notNull().default("America/Lima"),
+    /** Dígitos (`51`) que se anteponen al importar números sin código de país. Nulo = no se completa. */
+    defaultCountryCode: text("default_country_code"),
+    consentAt: timestamp("consent_at"),
+    consentBy: text("consent_by").references(() => user.id, { onDelete: "set null" }),
+    total: integer("total").notNull().default(0),
+    sent: integer("sent").notNull().default(0),
+    failed: integer("failed").notNull().default(0),
+    skipped: integer("skipped").notNull().default(0),
+    /** Fallos seguidos: a los 3 la campaña se pausa sola. Un envío o reanudar lo pone en 0. */
+    consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+    startedAt: timestamp("started_at"),
+    finishedAt: timestamp("finished_at"),
+  },
+  (t) => [
+    index("waweb_campaign_org_brand_idx").on(t.organizationId, t.brandId, t.createdAt),
+    check("waweb_campaign_daily_cap_ck", sql`${t.dailyCap} between 1 and 200`),
+    check("waweb_campaign_delay_ck", sql`${t.delayMinSec} >= 20 and ${t.delayMaxSec} >= ${t.delayMinSec}`),
+  ]
+);
+
+export const waWebCampaignRecipient = pgTable(
+  "waweb_campaign_recipient",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => waWebCampaign.id, { onDelete: "cascade" }),
+    /** En cascada: borrar a la persona (privacidad) borra también su teléfono y su texto de aquí. */
+    contactId: text("contact_id").references(() => contact.id, { onDelete: "cascade" }),
+    /** Solo dígitos, normalizado como la identidad del contacto. */
+    phone: text("phone").notNull(),
+    name: text("name"),
+    /** Columnas del CSV, disponibles en el texto como `{{columna}}`. */
+    vars: jsonb("vars").$type<Record<string, string>>().notNull().default(sql`'{}'::jsonb`),
+    status: text("status", { enum: WAWEB_RECIPIENT_STATUSES }).notNull().default("pendiente"),
+    reason: text("reason", { enum: WAWEB_RECIPIENT_REASONS }),
+    /** Mientras no venza, nadie más puede reclamarlo. */
+    leaseUntil: timestamp("lease_until"),
+    claimedByToken: text("claimed_by_token").references(() => waWebToken.id, { onDelete: "set null" }),
+    /** Saludo, salto de línea y cuerpo ya sorteados. Un nuevo reclamo reutiliza el mismo texto. */
+    renderedText: text("rendered_text"),
+    attempts: integer("attempts").notNull().default(0),
+    sentAt: timestamp("sent_at"),
+    position: integer("position").notNull(),
+  },
+  (t) => [
+    // Un teléfono se envía una sola vez por campaña. Las filas `duplicado` son
+    // solo registro (nacen omitidas), por eso quedan fuera del índice.
+    uniqueIndex("waweb_campaign_recipient_phone_uq")
+      .on(t.campaignId, t.phone)
+      .where(sql`${t.reason} is distinct from 'duplicado'`),
+    index("waweb_campaign_recipient_queue_idx").on(t.campaignId, t.status, t.position),
+    index("waweb_campaign_recipient_contact_idx").on(t.contactId),
+    // Tope diario por token.
+    index("waweb_campaign_recipient_token_sent_idx").on(t.claimedByToken, t.sentAt),
+  ]
+);
+
+export const waWebCampaignAttachment = pgTable(
+  "waweb_campaign_attachment",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => waWebCampaign.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["pdf", "image", "video", "audio", "document"] }).notNull(),
+    mimeType: text("mime_type").notNull(),
+    fileName: text("file_name").notNull(),
+    fileSize: integer("file_size").notNull(),
+    /** Ruta relativa dentro de MEDIA_DIR. */
+    storagePath: text("storage_path").notNull(),
+    position: integer("position").notNull().default(0),
+  },
+  (t) => [index("waweb_campaign_attachment_campaign_idx").on(t.campaignId, t.position)]
+);
+
+/**
+ * Licencia de la extensión de WhatsApp Web, una por empresa: cuántos tokens
+ * activos puede tener y hasta cuándo vale. La da la plataforma.
+ */
+export const waWebLicense = pgTable("waweb_license", {
+  organizationId: text("organization_id")
+    .primaryKey()
+    .references(() => organization.id, { onDelete: "cascade" }),
+  seats: integer("seats").notNull().default(1),
+  /** Nulo: sin vencimiento. */
+  validUntil: timestamp("valid_until"),
+  notes: text("notes"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+/**
+ * 028 — Cola de salida de las marcas con transporte `web`: lo que Soci (el
+ * agente o una persona) mandó y la extensión todavía tiene que enviar desde
+ * WhatsApp Web. Una fila por mensaje; el arriendo evita que dos pestañas lo
+ * envíen dos veces.
+ */
+export const WAWEB_OUTBOX_STATUSES = ["pendiente", "tomado", "enviado", "fallido"] as const;
+
+export const waWebOutbox = pgTable(
+  "waweb_outbox",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversation.id, { onDelete: "cascade" }),
+    messageId: text("message_id")
+      .notNull()
+      .references(() => message.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["text", "file"] }).notNull(),
+    text: text("text"),
+    mediaAssetId: text("media_asset_id").references(() => mediaAsset.id, { onDelete: "set null" }),
+    status: text("status", { enum: WAWEB_OUTBOX_STATUSES }).notNull().default("pendiente"),
+    claimedByToken: text("claimed_by_token").references(() => waWebToken.id, { onDelete: "set null" }),
+    leaseUntil: timestamp("lease_until"),
+    attempts: integer("attempts").notNull().default(0),
+    /** Id del mensaje en WhatsApp Web cuando salió. */
+    waId: text("wa_id"),
+    error: text("error"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    sentAt: timestamp("sent_at"),
+  },
+  (t) => [
+    uniqueIndex("waweb_outbox_message_uq").on(t.messageId),
+    index("waweb_outbox_queue_idx").on(t.brandId, t.status, t.createdAt),
+  ]
+);
+
+/**
+ * 028 — File del cliente: lo que hay que saber de un cliente recurrente
+ * (empresa, trabajos, pendientes). Uno por contacto. `accesses` guarda solo
+ * dónde está cada acceso en Sword, jamás el valor.
+ */
+export type ClientFileWork = { title: string; status: "en_curso" | "terminado" | "pausado"; since?: string | null; until?: string | null };
+export type ClientFileAccess = { label: string; swordPath: string };
+
+export const clientFile = pgTable(
+  "client_file",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    contactId: text("contact_id")
+      .notNull()
+      .references(() => contact.id, { onDelete: "cascade" }),
+    company: text("company"),
+    industry: text("industry"),
+    summary: text("summary"),
+    works: jsonb("works").$type<ClientFileWork[]>().notNull().default(sql`'[]'::jsonb`),
+    pending: jsonb("pending").$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    accesses: jsonb("accesses").$type<ClientFileAccess[]>().notNull().default(sql`'[]'::jsonb`),
+    /** Internas: el agente no las lee. */
+    notes: text("notes"),
+    source: text("source", { enum: ["generado", "editado"] }).notNull().default("editado"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("client_file_contact_uq").on(t.organizationId, t.contactId)]
+);
+
+/**
+ * 029 — Borrador del asistente personal (MCP) que espera el «sí» de la
+ * persona antes de salir. Vence solo; confirmado pasa a la cola de envío.
+ */
+export const ASSISTANT_DRAFT_STATUSES = ["pendiente", "enviado", "descartado"] as const;
+export const assistantDraft = pgTable(
+  "assistant_draft",
+  {
+    id: text("id").primaryKey(),
+    organizationId: text("organization_id")
+      .notNull()
+      .references(() => organization.id, { onDelete: "cascade" }),
+    brandId: text("brand_id")
+      .notNull()
+      .references(() => brand.id, { onDelete: "cascade" }),
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversation.id, { onDelete: "cascade" }),
+    tokenId: text("token_id").references(() => waWebToken.id, { onDelete: "set null" }),
+    text: text("text").notNull(),
+    status: text("status", { enum: ASSISTANT_DRAFT_STATUSES }).notNull().default("pendiente"),
+    messageId: text("message_id").references(() => message.id, { onDelete: "set null" }),
+    expiresAt: timestamp("expires_at").notNull(),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("assistant_draft_org_idx").on(t.organizationId, t.createdAt)]
+);

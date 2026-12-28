@@ -1,11 +1,13 @@
 import { eq } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { startPoller } from "@/server/jobs/poller";
+import { startLeadImportSweep } from "@/server/lead-imports/sweep";
 
-/** Arranque del runtime Node: limpieza + la cola del agente (T1.2). */
+/** Arranque del runtime Node: limpieza + la cola del agente (T1.2) + el envío de leads (027). */
 export async function boot(): Promise<void> {
   await cleanupOrphanRuns();
   startPoller();
+  startLeadImportSweep();
 }
 
 /**

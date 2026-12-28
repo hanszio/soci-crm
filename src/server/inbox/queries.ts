@@ -1,7 +1,8 @@
-import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
+import { and, arrayOverlaps, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
 import { isWindowOpen, windowRemainingMs } from "@/server/inbox/window";
+import { getAgentActivity } from "@/server/ai/status";
 import type { BrandRefDto, ConversationDto, HouseDto } from "@/lib/types";
 import { EMPTY_HOUSE, getHouseProfiles, houseFor } from "@/server/contacts/house-profile";
 import { z } from "zod";
@@ -32,6 +33,7 @@ export function buildConversationSet(
   if (patch.reactivate) {
     set.handoffAt = null;
     set.handoffReason = null;
+    set.handoffSummary = null;
     set.aiEnabled = patch.aiEnabled ?? true;
   }
   if (patch.markRead) set.unreadCount = 0;
@@ -45,7 +47,7 @@ export function buildConversationSet(
 
 /** 023 — La parte pública de una marca que viaja en los DTO. */
 export function brandRef(b: typeof schema.brand.$inferSelect): BrandRefDto {
-  return { id: b.id, name: b.name, color: b.color, logo: b.logo };
+  return { id: b.id, name: b.name, color: b.color, logo: b.logo, transport: b.whatsappTransport };
 }
 
 /**
@@ -55,7 +57,9 @@ export function brandRef(b: typeof schema.brand.$inferSelect): BrandRefDto {
 export async function listConversations(
   organizationId: string,
   since?: Date,
-  brandIds: string[] | null = null
+  brandIds: string[] | null = null,
+  /** 027 — Solo contactos con alguna de estas etiquetas (vacío = sin filtro). */
+  tags: string[] = []
 ): Promise<ConversationDto[]> {
   const db = getDb();
   const previewSql = sql<string | null>`(
@@ -94,7 +98,8 @@ export async function listConversations(
         organizationId,
         eq(schema.conversation.isTest, false),
         since ? gt(schema.conversation.updatedAt, since) : undefined,
-        brandIds ? inArray(schema.conversation.brandId, brandIds) : undefined
+        brandIds ? inArray(schema.conversation.brandId, brandIds) : undefined,
+        tags.length ? arrayOverlaps(schema.contact.tags, tags) : undefined
       )
     )
     .orderBy(desc(sql`coalesce(${schema.conversation.lastMessageAt}, ${schema.conversation.createdAt})`));
@@ -195,6 +200,9 @@ export function serializeConversation(
       name: contact.name,
       phone: contact.phone,
       optedOutAt: contact.optedOutAt?.toISOString() ?? null,
+      nationality: contact.nationality ?? null,
+      tags: contact.tags ?? [],
+      relation: contact.relation ?? null,
     },
     stageName,
     spamAt: c.spamAt?.toISOString() ?? null,
@@ -202,12 +210,15 @@ export function serializeConversation(
     aiEnabled: c.aiEnabled,
     handoffAt: c.handoffAt?.toISOString() ?? null,
     handoffReason: c.handoffReason,
+    handoffSummary: c.handoffSummary ?? null,
     lastInboundAt: c.lastInboundAt?.toISOString() ?? null,
     lastMessageAt: c.lastMessageAt?.toISOString() ?? null,
     unreadCount: c.unreadCount,
-    windowOpen: isWindowOpen(c.lastInboundAt),
-    windowRemainingMs: windowRemainingMs(c.lastInboundAt),
+    // 028: por WhatsApp Web no hay ventana de 24 h.
+    windowOpen: brand.transport === "web" || isWindowOpen(c.lastInboundAt),
+    windowRemainingMs: brand.transport === "web" ? 0 : windowRemainingMs(c.lastInboundAt),
     preview,
+    agentActivity: getAgentActivity(c.id),
   };
 }
 

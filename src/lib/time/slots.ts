@@ -213,11 +213,41 @@ export function overlaps(
   );
 }
 
+/** Idioma de las etiquetas que ve el CLIENTE (021). Sin idioma: español. */
+export type SlotLang = "es" | "en" | "pt";
+
+const SLOT_LOCALE: Record<SlotLang, string> = { es: "es-MX", en: "en-US", pt: "pt-BR" };
+const SLOT_WORDS: Record<SlotLang, { today: string; tomorrow: string; at: string }> = {
+  es: { today: "hoy", tomorrow: "mañana", at: "a las" },
+  en: { today: "today", tomorrow: "tomorrow", at: "at" },
+  pt: { today: "hoje", tomorrow: "amanhã", at: "às" },
+};
+
+function slotLocale(lang?: SlotLang): string {
+  return SLOT_LOCALE[lang ?? "es"];
+}
+
+/** "a las" / "at" / "às": une el día con la hora en la oferta. */
+export function slotAtWord(lang?: SlotLang): string {
+  return SLOT_WORDS[lang ?? "es"].at;
+}
+
+/**
+ * Nota de zona horaria para clientes que escriben desde otro país:
+ * "(hora de Lima)" / "(Lima time)" / "(horário de Lima)".
+ */
+export function zoneNote(tz: string, lang?: SlotLang): string {
+  const city = (tz.split("/").pop() ?? tz).replace(/_/g, " ");
+  if (lang === "en") return `(${city} time)`;
+  if (lang === "pt") return `(horário de ${city})`;
+  return `(hora de ${city})`;
+}
+
 /** Etiqueta legible en la zona del negocio: "mié 5 ago, 10:00". */
-export function labelInTz(startUtc: string, tz: string): string {
+export function labelInTz(startUtc: string, tz: string, lang?: SlotLang): string {
   const d = new Date(startUtc);
   if (Number.isNaN(d.getTime())) return "";
-  const parts = new Intl.DateTimeFormat("es-MX", {
+  const parts = new Intl.DateTimeFormat(slotLocale(lang), {
     timeZone: tz,
     weekday: "short",
     day: "numeric",
@@ -234,10 +264,10 @@ export function labelInTz(startUtc: string, tz: string): string {
 }
 
 /** Solo la hora en la zona del negocio: "10:00". */
-export function timeInTz(startUtc: string, tz: string): string {
+export function timeInTz(startUtc: string, tz: string, lang?: SlotLang): string {
   const d = new Date(startUtc);
   if (Number.isNaN(d.getTime())) return "";
-  return new Intl.DateTimeFormat("es-MX", {
+  return new Intl.DateTimeFormat(slotLocale(lang), {
     timeZone: tz,
     hour: "2-digit",
     minute: "2-digit",
@@ -253,17 +283,23 @@ export function timeInTz(startUtc: string, tz: string): string {
  * contestó "10:30, de mañana" a una oferta de HOY y se agendó el día
  * equivocado. Quien ofrece tiene que poder decir el día completo.
  */
-export function dayLabelInTz(startUtc: string, tz: string, now?: Date): string {
+export function dayLabelInTz(
+  startUtc: string,
+  tz: string,
+  now?: Date,
+  lang?: SlotLang
+): string {
   const d = new Date(startUtc);
   if (Number.isNaN(d.getTime())) return "";
   const dayIso = dayIsoInTz(d, tz);
   const todayIso = dayIsoInTz(now ?? new Date(), tz);
 
   let prefijo = "";
-  if (dayIso === todayIso) prefijo = "hoy ";
-  else if (dayIso === addDaysISO(todayIso, 1)) prefijo = "mañana ";
+  const words = SLOT_WORDS[lang ?? "es"];
+  if (dayIso === todayIso) prefijo = `${words.today} `;
+  else if (dayIso === addDaysISO(todayIso, 1)) prefijo = `${words.tomorrow} `;
 
-  const cuerpo = new Intl.DateTimeFormat("es-MX", {
+  const cuerpo = new Intl.DateTimeFormat(slotLocale(lang), {
     timeZone: tz,
     weekday: "long",
     day: "numeric",

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -10,6 +10,7 @@ import {
   Inbox,
   Kanban,
   LogOut,
+  Megaphone,
   Settings,
   Sparkles,
   Users,
@@ -19,6 +20,7 @@ import type { Branding } from "@/lib/branding";
 import type { ThemePreference } from "@/lib/theme";
 import { cn, initials } from "@/lib/utils";
 import { signOut } from "@/lib/auth/client";
+import { clearClientCache, useCachedJson } from "@/lib/client-cache";
 import { useEvents } from "@/components/use-events";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { BrandLogo } from "@/components/brand-mark";
@@ -44,6 +46,13 @@ const AGENDA_ITEM: NavItem = {
   href: "/bookings",
   label: "Citas",
   icon: CalendarDays,
+};
+
+/** Campañas de WhatsApp Web: solo con `WA_WEB_EXT`. */
+const CAMPAIGNS_ITEM: NavItem = {
+  href: "/campaigns",
+  label: "Campañas",
+  icon: Megaphone,
 };
 
 /**
@@ -75,6 +84,7 @@ export function AppNav({
   agenda = false,
   pipeline = false,
   operations = false,
+  campaigns = false,
   open = false,
   onClose,
 }: {
@@ -96,30 +106,41 @@ export function AppNav({
   /** 023 — Qué ve el rol: lo decide el servidor con la tabla de permisos. */
   pipeline?: boolean;
   operations?: boolean;
+  /** Bandera `WA_WEB_EXT` y permiso de administrar campañas. */
+  campaigns?: boolean;
   /** Solo aplica por debajo de `lg`: en escritorio el lateral es fijo. */
   open?: boolean;
   onClose?: () => void;
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [unread, setUnread] = useState(0);
+  // Misma entrada de caché que la lista de la Bandeja: al abrirla después de
+  // un mensaje nuevo, la lista ya viene fresca.
+  const { data: convs, refresh: refetchUnread } = useCachedJson<{
+    conversations: { unreadCount: number }[];
+  }>("/api/conversations");
+  const unread = (convs?.conversations ?? []).reduce((a, c) => a + c.unreadCount, 0);
 
-  async function refetchUnread() {
-    const res = await fetch("/api/conversations").catch(() => null);
-    if (!res?.ok) return;
-    const data = (await res.json()) as {
-      conversations: { unreadCount: number }[];
-    };
-    setUnread(data.conversations.reduce((a, c) => a + c.unreadCount, 0));
-  }
-
-  useEffect(() => {
-    void refetchUnread();
-  }, []);
+  // Una ráfaga de eventos (varios mensajes seguidos) dispara UN solo recálculo:
+  // pide `/api/conversations` completo, no conviene repetirlo por cada evento.
+  const unreadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleUnread = () => {
+    if (unreadTimer.current) clearTimeout(unreadTimer.current);
+    unreadTimer.current = setTimeout(() => {
+      unreadTimer.current = null;
+      void refetchUnread();
+    }, 800);
+  };
+  useEffect(
+    () => () => {
+      if (unreadTimer.current) clearTimeout(unreadTimer.current);
+    },
+    []
+  );
 
   useEvents({
-    onMessageNew: () => void refetchUnread(),
-    onConversationUpdated: () => void refetchUnread(),
+    onMessageNew: scheduleUnread,
+    onConversationUpdated: scheduleUnread,
   });
 
   const sha = commit || BUILD_COMMIT;
@@ -130,7 +151,9 @@ export function AppNav({
     ...NAV.slice(0, 2),
     ...(operations ? [OPERATIONS_ITEM] : []),
     ...(agenda ? [AGENDA_ITEM] : []),
-    ...NAV.slice(2),
+    ...NAV.slice(2, 3),
+    ...(campaigns ? [CAMPAIGNS_ITEM] : []),
+    ...NAV.slice(3),
   ].filter((item) => pipeline || item.href !== "/pipeline");
 
   return (
@@ -211,6 +234,9 @@ export function AppNav({
           className="rounded p-1 text-text-3 hover:text-foreground"
           onClick={async () => {
             await signOut();
+            // Otra persona puede iniciar sesión en esta misma pestaña: nada de
+            // la cuenta anterior debe quedar en la caché del navegador.
+            clearClientCache();
             router.push("/login");
             router.refresh();
           }}

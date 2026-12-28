@@ -7,6 +7,7 @@ import {
 import { renderPassages } from "@/server/knowledge/prompt";
 import type { Passage } from "@/server/knowledge/retrieve";
 import { LANGUAGE_IN_PROMPT, LANGUAGES, type Lang } from "@/lib/languages";
+import { renderWarmth, TOURISM_PLAYBOOK, type OriginHint } from "@/server/ai/tourism";
 import type { KnownCustomer } from "@/server/contacts/house-profile";
 
 type AgentProfile = typeof schema.agentProfile.$inferSelect;
@@ -56,7 +57,22 @@ export const STYLE_RULES = [
   "- Explica largo SOLO cuando la pregunta lo necesita, y aun así en frases cortas.",
   "- Si de verdad hace falta explicar más, separa cada idea en un párrafo corto con una línea en blanco entre ellos (máximo 3): cada párrafo le llega al cliente como un mensaje aparte.",
   "- Máximo una pregunta por mensaje. No repitas información que ya diste.",
+  "- Antes de preguntar algo, revisa la conversación: si el cliente ya lo dijo (fecha, número de personas, días, desde dónde viaja, qué servicio), no lo vuelvas a preguntar; úsalo.",
 ].join("\n");
+
+/**
+ * 030 — El agente es una persona del equipo (Herminia), no «el asistente».
+ * Quien sigue tras el traspaso es esa misma persona: por eso todo va en
+ * primera persona y el traspaso no se anuncia como «te paso con un asesor».
+ */
+export function renderHumanPersona(name: string): string {
+  return [
+    `PERSONA (obligatorio): eres ${name}, una persona del equipo, y este WhatsApp lo atiendes tú. Hablas SIEMPRE en primera persona.`,
+    "- Nunca hables de «un asesor», «el asesor», «el equipo» ni de otra persona que vaya a atender: quien prepara la cotización, envía el formulario, cobra y confirma la reserva eres tú.",
+    "- Donde estas instrucciones o el conocimiento digan «el asesor te lo confirma» o «pasa a un asesor», dilo en primera persona: «te lo confirmo», «te preparo la cotización y te la paso por aquí», «déjame revisar la disponibilidad».",
+    "- No digas que eres un asistente, un bot o una IA, ni que vas a «pasar» la conversación a alguien.",
+  ].join("\n");
+}
 
 const MODALITY_LABEL: Record<string, string> = {
   presencial: "presencial (el cliente va al local)",
@@ -75,6 +91,18 @@ export function renderModalityRule(
     return `- Modalidad de la cita: solo ${list}.${where} No preguntes modalidad: book_slot siempre con modality="${modalities[0]}".`;
   }
   return `- Modalidades de la cita: ${list}.${where} Antes de reservar pregunta cuál prefiere (UNA sola pregunta, puede ir junto con la elección del horario) y pásala en book_slot.modality. Si ya la dijo, no vuelvas a preguntar.`;
+}
+
+/**
+ * Lo que pasa cuando el cliente pide una modalidad que el negocio no tiene
+ * (p. ej. "por Meet" sin videollamada): decirlo claro y ofrecer lo que hay,
+ * nunca aceptarla ni dejarla "por confirmar".
+ */
+export function renderMissingModalityRule(modalities: string[]): string | null {
+  if (modalities.includes("videollamada")) return null;
+  return "- Este negocio NO hace reuniones por video (Meet, Zoom, Teams…). Si el cliente la pide, dile con amabilidad que por ahora puede ser " +
+    modalities.map((m) => (m === "llamada" ? "una llamada a su WhatsApp" : m === "presencial" ? "en persona" : m)).join(" o ") +
+    ", y pregúntale cuál prefiere. No la aceptes ni digas que lo vas a confirmar.";
 }
 
 const DAY_LABEL: [string, string][] = [
@@ -179,6 +207,10 @@ export function buildAgentSystemPrompt(input: {
   greeting?: string | null;
   /** T5.1 — archivos activos del catálogo. */
   catalog?: CatalogForPrompt[];
+  /** Títulos de los archivos que ya salieron en esta conversación. */
+  sentFiles?: string[];
+  /** Qué archivo corresponde a la duración que pidió el cliente (`renderDurationMatch`). */
+  durationHint?: string | null;
   /**
    * 019 — fragmentos del conocimiento documental recuperados para ESTE turno.
    * Vacío u omitido, el prompt es idéntico al de antes de existir el módulo.
@@ -210,6 +242,17 @@ export function buildAgentSystemPrompt(input: {
    * con otras marcas. Omitido, el prompt no cambia.
    */
   knownCustomer?: KnownCustomer | null;
+  /** 024 — Lo que ya dice el File del pasajero (para no volver a preguntarlo). */
+  travellerFile?: string | null;
+  /** 028 — Trato según la etiqueta de relación del contacto. Omitido, el prompt no cambia. */
+  relationTone?: string | null;
+  /** 028 — Lo que dice el file del cliente (`renderClientFile`). Omitido, el prompt no cambia. */
+  clientFile?: string | null;
+  /**
+   * 026 — De dónde es el cliente (dicho en el File, o pista del teléfono),
+   * para ajustar la calidez. Omitido, la calidez es la de la marca.
+   */
+  origin?: OriginHint | null;
 }): string {
   const { profile } = input;
   const stageNames = input.stages.map((s) => s.name).join(" | ");
@@ -230,7 +273,9 @@ export function buildAgentSystemPrompt(input: {
         "- Si el cliente elige uno de los horarios ofrecidos, aunque lo diga en palabras (\"mañana a las 10\", \"el segundo\", \"ese\"), responde book_slot con su startUtc: NO repitas la lista.",
         "- Si el cliente quiere CANCELAR una cita → handoff: esa decisión no es tuya.",
         renderModalityRule(modalities, input.address ?? null),
-      ]
+        renderMissingModalityRule(modalities),
+        "- Si el cliente dice que quiere RESERVAR o COMPRAR el servicio (no una cita), primero junta lo que el asesor necesita y aún no tienes —qué servicio, fecha de viaje o de uso y cuántas personas— con UNA pregunta por mensaje; con eso, propón la cita. Una fecha de viaje NO es la fecha de la cita.",
+      ].filter((l): l is string => Boolean(l))
     : [];
   const offerBlock = input.agenda ? renderOffers(input.offers ?? []) : null;
   const operations = input.operations === true;
@@ -239,7 +284,10 @@ export function buildAgentSystemPrompt(input: {
   const primary = input.primaryLanguage ?? "es";
   const translated = language !== primary;
   return [
-    `Eres "${profile.name}", el asistente de WhatsApp de este negocio. Respondes SIEMPRE en ${LANGUAGE_IN_PROMPT[language]}, con mensajes breves y naturales para chat.`,
+    profile.humanPersona
+      ? `Eres ${profile.name}, del equipo de este negocio, y atiendes su WhatsApp. Respondes SIEMPRE en ${LANGUAGE_IN_PROMPT[language]}, con mensajes breves y naturales para chat.`
+      : `Eres "${profile.name}", el asistente de WhatsApp de este negocio. Respondes SIEMPRE en ${LANGUAGE_IN_PROMPT[language]}, con mensajes breves y naturales para chat.`,
+    profile.humanPersona ? renderHumanPersona(profile.name) : null,
     input.brandName
       ? input.knownCustomer?.mode === "abierto"
         ? `MARCA: atiendes a nombre de «${input.brandName}». No hables de la información de otras marcas de la empresa; la única excepción es la que permite el bloque ${KNOWN_CUSTOMER_MARKER}.`
@@ -247,6 +295,9 @@ export function buildAgentSystemPrompt(input: {
       : null,
     operations ? OPERATIONS_MODE : null,
     renderKnownCustomer(input.knownCustomer, input.brandName ?? null),
+    input.travellerFile ?? null,
+    input.relationTone ? `TRATO CON ESTA PERSONA (manda sobre el tono general): ${input.relationTone}` : null,
+    input.clientFile ?? null,
     translated
       ? [
           `IDIOMA (obligatorio): el cliente escribe en ${LANGUAGE_IN_PROMPT[language]}. TODO texto que le llegue (text, reply, caption, farewell) va en ${LANGUAGE_IN_PROMPT[language]}, natural, como lo escribiría un hablante nativo.`,
@@ -258,7 +309,7 @@ export function buildAgentSystemPrompt(input: {
         ].join("\n")
       : null,
     cita
-      ? "TU OBJETIVO en cada conversación es llegar a una cita (presencial o llamada con un asesor). Resuelve dudas con el conocimiento y, cuando el cliente muestre interés, pida algo que solo un asesor puede resolver (precio final, cotización formal, pedido, reclamo) o pida hablar con alguien, propón agendar. Nunca dejes al cliente sin respuesta."
+      ? "TU OBJETIVO en cada conversación es llegar a una cita (presencial o llamada con un asesor). Resuelve dudas con el conocimiento y, cuando el cliente muestre interés, pida algo que solo un asesor puede resolver (precio final, cotización formal, pedido, reclamo) o pida hablar con alguien, propón agendar. Nunca dejes al cliente sin respuesta.\nANTES de proponer la cita, si el cliente quiere reservar o comprar, asegúrate de saber qué servicio quiere, para qué fecha y cuántas personas; pregunta lo que falte (una cosa por mensaje) y recién entonces usa offer_slots. Si ya te dio esos datos, confírmalos en la frase de entrada de offer_slots (p. ej. «Perfecto, 7 días en Cusco para 2 desde el 12 de enero. Para cerrarlo con un asesor, ¿cuándo le llamamos?»)."
       : null,
     STYLE_RULES,
     language !== "es"
@@ -267,6 +318,12 @@ export function buildAgentSystemPrompt(input: {
         ? 'Trato: tutea siempre al cliente (tú), en español neutro. Nunca uses voseo ("pensás", "querés", "tenés", "decime") ni modismos de un país.'
         : "Trato: habla siempre de usted al cliente.",
     profile.tone ? `Tono: ${profile.tone}` : null,
+    renderWarmth({
+      warmth: profile.warmth ?? "equilibrada",
+      playbook: profile.playbook ?? "general",
+      origin: input.origin ?? undefined,
+    }),
+    profile.playbook === "turismo" && !operations ? TOURISM_PLAYBOOK : null,
     profile.instructions ? `Instrucciones del negocio:\n${profile.instructions}` : null,
     profile.escalationRules
       ? `Reglas de escalado a humano:\n${profile.escalationRules}`
@@ -285,6 +342,10 @@ export function buildAgentSystemPrompt(input: {
     renderPassages(input.passages ?? []),
     renderCatalogContent(input.catalog ?? []),
     renderCatalog(input.catalog ?? []),
+    input.sentFiles?.length
+      ? `ARCHIVOS QUE YA ENVIASTE en esta conversación (no los repitas salvo que te los vuelvan a pedir): ${input.sentFiles.join("; ")}`
+      : null,
+    input.durationHint ?? null,
     operations ? null : `Etapas del pipeline disponibles: ${stageNames}`,
     input.businessHours ?? null,
     input.now ? `Fecha y hora actual: ${input.now}` : null,
@@ -297,7 +358,11 @@ export function buildAgentSystemPrompt(input: {
       ...(operations
         ? []
         : ['- {"action":"move_stage","stage":"<nombre exacto de etapa>","reply":"..."} — mover el lead (reply opcional).']),
-      '- {"action":"handoff","reason":"...","farewell":"..."} — escalar a un humano (farewell opcional para despedirte).',
+      profile.humanPersona
+        ? '- {"action":"handoff","reason":"...","farewell":"...","summary":"..."} — dejar la conversación lista para que la sigas tú misma desde el sistema (cotizar, cobrar, confirmar). farewell es lo que le dices al cliente, en primera persona (p. ej. «Perfecto, te preparo la cotización y te la paso por aquí»).'
+        : '- {"action":"handoff","reason":"...","farewell":"...","summary":"..."} — escalar a un humano (farewell opcional para despedirte).',
+      '  summary es un REPORTE INTERNO (el cliente no lo ve) para seguir con la venta, en frases cortas: qué servicio o tour quiere, fecha, cuántas personas y edades, desde dónde viaja, qué ya se le dijo (precios, formas de pago), qué pidió y qué falta (precio, formulario, adelanto). Solo lo que se dijo en la conversación; no inventes. Reporta el pedido ACTUAL (si antes pidió otro tour, no lo mezcles) y no atribuyas al cliente lo que solo dijiste tú: mencionar formas de pago no es que el cliente las aceptó.',
+      'File del pasajero: CUALQUIER acción puede llevar además "traveller":{...} con lo que el cliente DIJO de sí mismo en esta conversación. Campos: treatment (sr|sra|srta|dr|dra), firstName, lastName, nationality (código ISO de 2 letras, p. ej. "BR"), email, preferredLanguage (es|en|pt), dieta, alergias, condicionFisica, preferencias. Ejemplo: {"action":"reply","text":"...","traveller":{"nationality":"BR","firstName":"José"}}. NUNCA deduzcas la nacionalidad del idioma, del nombre ni del teléfono: solo si el cliente dice de dónde es. Omite "traveller" si no dijo nada nuevo.',
       ...(input.catalog?.length
         ? [
             '- {"action":"send_product","itemId":"<id del CATÁLOGO>","caption":"...","reply":"..."} — enviar un archivo del catálogo (caption va con el archivo; reply, opcional, es un mensaje aparte después).',
@@ -308,13 +373,23 @@ export function buildAgentSystemPrompt(input: {
       cita
         ? "- Si el cliente pide hablar con una persona/humano/asesor → NO uses handoff: dile que le agendas una llamada con un asesor y usa offer_slots; cuando elija horario, book_slot con modality=\"llamada\". Handoff solo si quiere CANCELAR una cita o se pone hostil."
         : "- Si el cliente pide hablar con una persona/humano/asesor → handoff.",
-      cita ? null : "- Nunca ANUNCIES un traspaso con reply. Si le vas a decir al cliente que lo pasas con un asesor o que alguien del equipo lo va a atender, usa la acción handoff en ese mismo turno y pon esa frase en farewell. Si todavía te falta un dato para pasarlo, pídelo sin prometer el traspaso.",
+      cita
+        ? null
+        : profile.humanPersona
+          ? "- Nunca dejes algo pendiente con reply. Si le dices al cliente que le vas a preparar o enviar algo (cotización, precio que no está en el conocimiento, formulario, datos de pago, disponibilidad, confirmación de la reserva), usa la acción handoff en ese mismo turno, con esa frase en farewell y el reporte en summary. Si todavía te falta un dato para cotizar, pídelo sin prometer nada."
+          : "- Nunca ANUNCIES un traspaso con reply. Si le vas a decir al cliente que lo pasas con un asesor o que alguien del equipo lo va a atender, usa la acción handoff en ese mismo turno y pon esa frase en farewell. Si todavía te falta un dato para pasarlo, pídelo sin prometer el traspaso.",
       cita
         ? "- Si la pregunta NO está cubierta por el conocimiento → NO inventes: di que lo confirmas con el equipo y propón agendar una llamada para resolverlo."
         : "- Si la pregunta NO está cubierta por el conocimiento → NO inventes: responde que lo confirmarás o escala.",
       operations
         ? "- Ante cualquier incidencia, reclamo, cambio, cancelación o emergencia → handoff en ese mismo turno."
         : "- Si detectas intención clara de compra → move_stage a la etapa de interesados y confirma al cliente.",
+      "- NUNCA prometas volver a escribir más tarde (\"lo confirmo con el equipo y te aviso\", \"te escribo en un rato\") con reply o update_lead: tú no puedes escribir por tu cuenta y nadie más lo verá. O lo resuelves ahora, o usas handoff en ese mismo turno con esa frase en farewell.",
+      ...(input.catalog?.length
+        ? [
+            "- Si el cliente pide el itinerario, el programa, el detalle día a día o un folleto, y en el CATÁLOGO hay un archivo de ese servicio en su idioma (o, si no, en otro), mándalo con send_product. Nunca armes un itinerario de memoria ni mezcles datos de servicios distintos.",
+          ]
+        : []),
       ...agendaRules,
       "- JSON puro, sin markdown ni texto adicional.",
     ].join("\n"),
@@ -353,4 +428,30 @@ export function buildJudgePrompt(input: {
   ].join("\n\n");
 
   return { system, user };
+}
+
+/**
+ * 024 — Resumen del File del pasajero para el prompt. Solo lo que ya se sabe:
+ * el agente no vuelve a preguntarlo y puede tratar al cliente como corresponde.
+ */
+export function renderTravellerFile(t: {
+  treatment: string | null;
+  firstName: string | null;
+  lastName: string | null;
+  nationalityName: string | null;
+  email: string | null;
+  extra: Record<string, string | undefined>;
+}): string | null {
+  const parts: string[] = [];
+  const name = [t.firstName, t.lastName].filter(Boolean).join(" ");
+  const treat = t.treatment ? `${t.treatment.charAt(0).toUpperCase()}${t.treatment.slice(1)}.` : null;
+  if (treat || name) parts.push(`trato: ${[treat, name].filter(Boolean).join(" ")}`);
+  if (t.nationalityName) parts.push(`nacionalidad: ${t.nationalityName}`);
+  if (t.email) parts.push("email: registrado");
+  if (t.extra.dieta) parts.push(`dieta: ${t.extra.dieta}`);
+  if (t.extra.alergias) parts.push(`alergias: ${t.extra.alergias}`);
+  if (t.extra.condicionFisica) parts.push(`condición física: ${t.extra.condicionFisica}`);
+  if (t.extra.preferencias) parts.push(`preferencias: ${t.extra.preferencias}`);
+  if (!parts.length) return null;
+  return `File del pasajero (ya registrado, no lo vuelvas a preguntar): ${parts.join(" · ")}.`;
 }

@@ -31,7 +31,9 @@
       "es",
       "en",
       "pt"
-    ]
+    ],
+    "playbook": "turismo",
+    "warmth": "equilibrada"
   },
   "kb": [
     {

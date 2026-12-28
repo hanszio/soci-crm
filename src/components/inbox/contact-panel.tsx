@@ -5,6 +5,7 @@ import Link from "next/link";
 import { BellOff, Check, ChevronRight, Sparkles, UserRound } from "lucide-react";
 import type {
   ContactHouseDto,
+  TravellerDto,
   ConversationDto,
   FichaDto,
   FichaValue,
@@ -14,6 +15,7 @@ import { cn, formatPhone } from "@/lib/utils";
 import { ContactAvatar } from "@/components/avatar";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { EMPTY_TRAVELLER, FilePanel } from "@/components/file/file-panel";
 import { FichaPanel } from "@/components/ficha-panel";
 import { HouseDeals } from "@/components/brand-chip";
 import { ContactDataSection } from "./contact-data-section";
@@ -27,6 +29,8 @@ const HANDOFF_LABELS: Record<string, string> = {
   manual_reply: "Respondiste desde el teléfono — IA en pausa",
   cita_agendada: "Cita agendada — el equipo continúa",
   borrar_datos: "Pidió borrar sus datos",
+  pais_restringido: "Meta no deja escribir a su país todavía — contáctalo por otro medio",
+  relacion: "Por su etiqueta, lo atiende una persona",
 };
 
 export function ContactPanel({
@@ -59,6 +63,10 @@ export function ContactPanel({
   const [leadId, setLeadId] = useState<string | null>(null);
   // 10c: sus tratos en todas las marcas (cliente de la casa).
   const [house, setHouse] = useState<ContactHouseDto | null>(null);
+  // 024 — Titular del File del pasajero.
+  const [traveller, setTraveller] = useState<TravellerDto>(EMPTY_TRAVELLER);
+  const [phone, setPhone] = useState<string | null>(null);
+  const [fileKey, setFileKey] = useState(0);
   // Estado global del agente: sin esto, el toggle "Respondiendo" mentiría
   // cuando el agente aún no se ha configurado/encendido.
   const [agentEnabled, setAgentEnabled] = useState(false);
@@ -90,6 +98,8 @@ export function ContactPanel({
     if (detail) {
       setNotes(detail.contact?.notes ?? "");
       setFicha(detail.contact?.ficha ?? {});
+      setTraveller(detail.contact?.traveller ?? EMPTY_TRAVELLER);
+      setPhone(detail.contact?.phone ?? null);
       setCurrentStageId(detail.stage?.id ?? null);
       setLeadId(detail.lead?.id ?? null);
       setHouse(detail.house ?? null);
@@ -113,6 +123,8 @@ export function ContactPanel({
       // conversación ocurre, y verla aparecer sola es justo para lo que sirve.
       // No pisa una edición a medias — el borrador vive dentro del panel.
       setFicha(detail.contact?.ficha ?? {});
+      setTraveller(detail.contact?.traveller ?? EMPTY_TRAVELLER);
+      setFileKey((k) => k + 1);
       setCurrentStageId(detail.stage?.id ?? null);
       setLeadId(detail.lead?.id ?? null);
       setHouse(detail.house ?? null);
@@ -277,6 +289,12 @@ export function ContactPanel({
                 {HANDOFF_LABELS[conversation.handoffReason ?? ""] ??
                   "La IA está en pausa en esta conversación."}
               </p>
+              {conversation.handoffSummary && (
+                <div className="mt-2">
+                  <p className="text-[12px] font-medium text-warning-text">Para seguir</p>
+                  <p className="mt-0.5 whitespace-pre-wrap text-xs text-warning-text">{conversation.handoffSummary}</p>
+                </div>
+              )}
               <Button
                 size="sm"
                 variant="outline"
@@ -298,7 +316,7 @@ export function ContactPanel({
                     : !conversation.aiEnabled
                       ? "En pausa"
                       : agentReady
-                        ? "Respondiendo"
+                        ? <AgentActivityLine conversation={conversation} />
                         : "Activada"}
                 </p>
               </div>
@@ -408,7 +426,14 @@ export function ContactPanel({
 
         {/* Ficha: lo que se SABE del lead. Va antes de Notas —lo que alguien
             OPINA— porque es lo que se consulta a mitad de una conversación. */}
-        <FichaPanel ficha={ficha} onSave={saveFicha} />
+        <FilePanel
+          contactId={contactId}
+          phone={phone}
+          traveller={traveller}
+          onSaved={setTraveller}
+          refreshKey={fileKey}
+        />
+        <FichaPanel ficha={ficha} onSave={saveFicha} title="Otros datos" />
 
         {canManageData && (
           <ContactDataSection
@@ -440,5 +465,51 @@ export function ContactPanel({
         </section>
       </div>
     </div>
+  );
+}
+
+/**
+ * Lo que hace el agente ahora mismo, en vivo: esperando su turno (el retraso
+ * "humano" configurado), pensando la respuesta, o esperando al cliente.
+ */
+function AgentActivityLine({ conversation }: { conversation: ConversationDto }) {
+  const activity = conversation.agentActivity ?? { state: "idle" as const };
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (activity.state === "idle") return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [activity.state]);
+
+  if (activity.state === "thinking") {
+    const secs = Math.max(0, Math.round((now - Date.parse(activity.since)) / 1000));
+    return (
+      <span className="inline-flex items-center gap-1.5 text-brand" aria-live="polite">
+        <span className="relative flex h-2 w-2">
+          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand opacity-60" />
+          <span className="relative inline-flex h-2 w-2 rounded-full bg-brand" />
+        </span>
+        Pensando la respuesta… {secs > 2 ? `${secs}s` : ""}
+      </span>
+    );
+  }
+  if (activity.state === "waiting") {
+    const left = Math.max(0, Math.round((Date.parse(activity.until) - now) / 1000));
+    return (
+      <span className="inline-flex items-center gap-1.5" aria-live="polite">
+        <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-amber-500" />
+        {left > 0 ? `Leyendo · responde en ${left}s` : "Por responder…"}
+      </span>
+    );
+  }
+  const waitingClient =
+    conversation.lastMessageAt !== null &&
+    (conversation.lastInboundAt === null ||
+      Date.parse(conversation.lastMessageAt) > Date.parse(conversation.lastInboundAt));
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500" />
+      {waitingClient ? "Activa · esperando al cliente" : "Activa"}
+    </span>
   );
 }

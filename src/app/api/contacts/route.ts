@@ -1,4 +1,8 @@
-import { desc, eq, inArray, or, sql } from "drizzle-orm";
+import { arrayOverlaps, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { normalizeCountryCode } from "@/lib/countries";
+
+/** 024 — Mismo valor que usa el filtro del cliente para "sin nacionalidad". */
+const NO_NATIONALITY = "__none";
 import {
   allowedBrandIds,
   contactInBrands,
@@ -11,6 +15,8 @@ import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
 import { normalizeMx } from "@/lib/meta/client";
 import { digitsOnly, normalizeText } from "@/lib/search";
+import { CONTACT_RELATIONS, type ContactRelation } from "@/lib/relations";
+import { parseTagsParam } from "@/lib/tags";
 
 import { serializeContact } from "@/server/contacts";
 import { createLeadForContact } from "@/server/inbox/lead-activity";
@@ -31,6 +37,24 @@ export const GET = withAuth(async (session, req: Request) => {
   const q = url.searchParams.get("q")?.trim();
   const stage = url.searchParams.get("stage")?.trim();
   const includeArchived = url.searchParams.get("archived") === "true";
+  // 024 — Filtros por nacionalidad (ISO, `__none` = sin registrar) y por marca.
+  const nationalityParam = (url.searchParams.get("nationality") ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
+  const wantNone = nationalityParam.includes(NO_NATIONALITY);
+  const wantCodes = nationalityParam.map(normalizeCountryCode).filter((x): x is string => !!x);
+  // 027 — Etiquetas (`?tags=formulario,seguimiento`): basta con una.
+  const tagsParam = parseTagsParam(url.searchParams.get("tags"));
+  // 028: `?relations=cliente_amigo,proveedor` (basta con una).
+  const relationsParam = (url.searchParams.get("relations") ?? "")
+    .split(",")
+    .map((r) => r.trim())
+    .filter((r): r is ContactRelation => (CONTACT_RELATIONS as readonly string[]).includes(r));
+  const brandParam = (url.searchParams.get("brands") ?? "")
+    .split(",")
+    .map((x) => x.trim())
+    .filter(Boolean);
 
   const db = getDb();
   // 023: un usuario limitado a ciertas marcas solo ve los contactos que tienen
@@ -95,20 +119,59 @@ export const GET = withAuth(async (session, req: Request) => {
     : null;
   if (stageContactIds?.length === 0) return Response.json({ contacts: [] });
 
-  const rows = await db
-    .select()
+  // Marcas pedidas: solo las que el usuario puede ver.
+  const brandIds = brandParam.length
+    ? brandParam.filter((id) => !allowed || allowed.includes(id))
+    : null;
+  if (brandIds && brandIds.length === 0) return Response.json({ contacts: [], nationalities: {} });
+
+  const base = [
+    search,
+    stageContactIds ? inArray(schema.contact.id, stageContactIds) : undefined,
+    allowed ? contactInBrands(allowed) : undefined,
+    brandIds ? contactInBrands(brandIds) : undefined,
+    includeArchived ? undefined : isNull(schema.contact.archivedAt),
+    relationsParam.length ? inArray(schema.contact.relation, relationsParam) : undefined,
+  ];
+  const tagsCond = tagsParam.length ? arrayOverlaps(schema.contact.tags, tagsParam) : undefined;
+  const nationalityCond =
+    wantCodes.length || wantNone
+      ? or(
+          wantCodes.length ? inArray(schema.contact.nationality, wantCodes) : undefined,
+          wantNone ? isNull(schema.contact.nationality) : undefined
+        )
+      : undefined;
+
+  const tagUnnest = db
+    .select({ tag: sql<string>`unnest(${schema.contact.tags})`.as("tag") })
     .from(schema.contact)
-    .where(
-      scoped(
-        schema.contact.organizationId,
-        session.organizationId,
-        search,
-        stageContactIds ? inArray(schema.contact.id, stageContactIds) : undefined,
-        allowed ? contactInBrands(allowed) : undefined
-      )
-    )
-    .orderBy(desc(schema.contact.updatedAt))
-    .limit(200);
+    .where(scoped(schema.contact.organizationId, session.organizationId, ...base, nationalityCond))
+    .as("tag_rows");
+  const [rows, natRows, tagRows] = await Promise.all([
+    db
+      .select()
+      .from(schema.contact)
+      .where(scoped(schema.contact.organizationId, session.organizationId, ...base, tagsCond, nationalityCond))
+      .orderBy(desc(schema.contact.updatedAt))
+      .limit(200),
+    // Conteo por nacionalidad con los MISMOS filtros salvo la nacionalidad:
+    // el selector muestra cuántos hay de cada país en lo que se está mirando.
+    db
+      .select({ nationality: schema.contact.nationality, n: sql<number>`count(*)::int` })
+      .from(schema.contact)
+      .where(scoped(schema.contact.organizationId, session.organizationId, ...base, tagsCond))
+      .groupBy(schema.contact.nationality),
+    // 027 — Conteo por etiqueta con los mismos filtros salvo las etiquetas
+    // (y la nacionalidad, como el de países): el selector enseña qué hay.
+    db
+      .select({ tag: tagUnnest.tag, n: sql<number>`count(*)::int` })
+      .from(tagUnnest)
+      .groupBy(tagUnnest.tag),
+  ]);
+  const nationalities: Record<string, number> = {};
+  for (const r of natRows) nationalities[r.nationality ?? NO_NATIONALITY] = r.n;
+  const tags: Record<string, number> = {};
+  for (const r of tagRows) tags[r.tag] = r.n;
 
   const contacts = rows
     .filter((c) => includeArchived || !c.archivedAt)
@@ -119,7 +182,7 @@ export const GET = withAuth(async (session, req: Request) => {
         priorityByContact.get(c.id) ?? null
       )
     );
-  return Response.json({ contacts });
+  return Response.json({ contacts, nationalities, tags });
 });
 
 const createSchema = z.object({

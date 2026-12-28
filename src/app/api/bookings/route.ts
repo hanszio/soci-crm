@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { parseBody, withAuth } from "@/lib/api";
+import { allowedBrandIds } from "@/lib/auth/permissions";
 import { agendaDisabledResponse, agendaEnabled } from "@/server/agenda/flag";
 import { listBookings } from "@/server/agenda/queries";
 import { createBlock, createSessionBooking } from "@/server/agenda/service";
@@ -9,7 +10,8 @@ export const dynamic = "force-dynamic";
 
 export const GET = withAuth(async (session) => {
   if (!agendaEnabled()) return agendaDisabledResponse();
-  const bookings = await listBookings(session.organizationId);
+  // 023/024 — Un usuario limitado a ciertas marcas solo ve sus citas.
+  const bookings = await listBookings(session.organizationId, allowedBrandIds(session));
   return Response.json({ bookings });
 });
 

@@ -33,7 +33,9 @@
       "es",
       "en",
       "pt"
-    ]
+    ],
+    "playbook": "turismo",
+    "warmth": "calida"
   },
   "kb": [
     {

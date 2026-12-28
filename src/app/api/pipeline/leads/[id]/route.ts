@@ -7,6 +7,7 @@ import { getDb, schema } from "@/lib/db";
 import { scoped } from "@/lib/db/tenant";
 import { publish } from "@/server/events/bus";
 import { moveLeadToStage } from "@/server/leads/stage-history";
+import { syncTripForLead } from "@/server/trips";
 import { getBranding } from "@/server/branding";
 import { getDefaultBrand } from "@/server/brands";
 import { brandRef } from "@/server/inbox/queries";
@@ -225,6 +226,10 @@ export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
       )
       .returning();
     if (!updated[0]) return apiError(404, "not_found", "Lead no encontrado");
+    // 024 — Cambiar fechas o datos del servicio de un trato vendido actualiza su viaje.
+    if (touchesService || body.data.amountCents !== undefined) {
+      await syncTripForLead(db, updated[0], current?.stage?.kind ?? (await stageKindOf(updated[0].stageId, session.organizationId)));
+    }
     return Response.json({ lead: updated[0] });
   }
 
@@ -284,3 +289,12 @@ export const PATCH = withAuth(async (session, req: Request, ctx: Params) => {
 
   return Response.json({ lead: res.lead });
 });
+
+async function stageKindOf(stageId: string, organizationId: string): Promise<string | null> {
+  const rows = await getDb()
+    .select({ kind: schema.pipelineStage.kind })
+    .from(schema.pipelineStage)
+    .where(scoped(schema.pipelineStage.organizationId, organizationId, eq(schema.pipelineStage.id, stageId)))
+    .limit(1);
+  return rows[0]?.kind ?? null;
+}

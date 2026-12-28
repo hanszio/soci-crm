@@ -34,10 +34,14 @@ export const REPLY_KEYS = [
   "reofrecer_horarios",
   "no_pude_agendar",
   "pie_archivo",
+  "programa_pedido",
+  "programa_pregunta",
   "pasar_a_asesor",
   "espera",
+  "un_momento",
   "confirmar_dato",
   "respuesta_segura",
+  "revisar_persona",
   "baja_confirmada",
   "borrar_datos_recibido",
   "audio_no_entendido",
@@ -62,10 +66,14 @@ export const REPLY_KEY_META: Record<ReplyKey, { label: string; hint: string; gro
   reofrecer_horarios: { group: "Agenda", label: "Volver a ofrecer", hint: "Cuando el horario pedido no estaba en la lista." },
   no_pude_agendar: { group: "Agenda", label: "No se pudo agendar", hint: "Fallo al reservar." },
   pie_archivo: { group: "Otros", label: "Acompañar un archivo", hint: "Texto que va con el PDF o la imagen." },
+  programa_pedido: { group: "Otros", label: "Enviar el programa pedido", hint: "Cuando piden un programa por su duración (p. ej. desde un anuncio) y se envía su archivo." },
+  programa_pregunta: { group: "Otros", label: "Después de enviar el programa", hint: "La pregunta que sigue al archivo." },
   pasar_a_asesor: { group: "Otros", label: "Pasar a una persona", hint: "Antes de dejar la conversación al equipo." },
   espera: { group: "Otros", label: "Pedir un momento", hint: "Cuando algo falla y el equipo va a responder." },
+  un_momento: { group: "Conversación", label: "Un momento", hint: "Aviso corto cuando la respuesta tarda unos segundos en estar lista." },
   confirmar_dato: { group: "Otros", label: "Confirmar un dato", hint: "Cuando la respuesta redactada traía un dato que no está en el conocimiento." },
   respuesta_segura: { group: "Otros", label: "Respuesta que no pasó la revisión", hint: "Cuando la respuesta redactada no pasó la revisión." },
+  revisar_persona: { group: "Otros", label: "Lo reviso yo (persona)", hint: "Con el agente como persona del equipo: cuando un dato no se puede dar ahora y la conversación pasa a esa persona. En primera persona, sin «el equipo»." },
   baja_confirmada: { group: "Otros", label: "Baja confirmada", hint: "Cuando el cliente pide que no le escriban más." },
   borrar_datos_recibido: { group: "Otros", label: "Solicitud de borrado recibida", hint: "Cuando el cliente pide que borren sus datos. Usa {negocio}." },
   audio_no_entendido: { group: "Otros", label: "Nota de voz no entendida", hint: "Cuando llega una nota de voz que no se pudo entender." },
@@ -132,12 +140,21 @@ const USTED: Record<ReplyKey, string[]> = {
     "Le envío la información para que la revise.",
     "Aquí está. Cualquier duda me dice.",
   ],
+  programa_pedido: [
+    "¡Qué gusto que le interese! Aquí tiene el programa completo, día por día.",
+    "¡Excelente elección! Le comparto el programa completo, día por día.",
+  ],
+  programa_pregunta: [
+    "¿Para qué fecha está pensando viajar y cuántas personas serían?",
+    "Cuénteme, ¿para cuándo sería el viaje y cuántas personas van?",
+  ],
   pasar_a_asesor: [
     "Claro, le paso con un asesor. En un momento le atiende.",
     "Enseguida le atiende una persona del equipo.",
     "Le comunico con el equipo, en breve le escriben.",
   ],
   espera: ["Deme unos minutos y le confirmo por aquí.", "Permítame un momento, ya le respondo.", "Lo reviso y le escribo enseguida."],
+  un_momento: ["Un momento, por favor, ya le respondo.", "Deme un segundo, lo reviso.", "Permítame un momento.", "Ya le confirmo, un segundo."],
   confirmar_dato: [
     "Ese dato prefiero confirmarlo con el equipo para no darle información equivocada. Le escribo por aquí.",
     "Déjeme confirmarlo con el equipo y le respondo por este medio.",
@@ -150,6 +167,7 @@ const USTED: Record<ReplyKey, string[]> = {
     "Lo confirmo con el equipo y le respondo en cuanto tenga el dato.",
     "Deme un momento para revisarlo con el equipo y le contesto por este medio.",
   ],
+  revisar_persona: ["Déjeme revisarlo y le confirmo por aquí.", "Lo reviso y le escribo en un momento.", "Permítame un momento, lo verifico y le confirmo por aquí."],
   baja_confirmada: [
     "Entendido, ya no recibirá más mensajes de nuestra parte.",
     "Listo, dejará de recibir mensajes de {negocio}.",
@@ -225,12 +243,21 @@ const TU: Record<ReplyKey, string[]> = {
     "Tuve un problema al agendar. Lo veo con el equipo y te escribo.",
   ],
   pie_archivo: ["Aquí tienes la información.", "Te comparto el detalle.", "Te envío la información para que la revises.", "Aquí está. Cualquier duda me dices."],
+  programa_pedido: [
+    "¡Qué gusto que te interese! Aquí tienes el programa completo, día por día.",
+    "¡Excelente elección! Te comparto el programa completo, día por día.",
+  ],
+  programa_pregunta: [
+    "¿Para qué fecha estás pensando viajar y cuántas personas serían?",
+    "Cuéntame, ¿para cuándo sería el viaje y cuántas personas van?",
+  ],
   pasar_a_asesor: [
     "Claro, te paso con un asesor. En un momento te atiende.",
     "Enseguida te atiende una persona del equipo.",
     "Te comunico con el equipo, en breve te escriben.",
   ],
   espera: ["Dame unos minutos y te confirmo por aquí.", "Dame un momento, ya te respondo.", "Lo reviso y te escribo enseguida."],
+  un_momento: ["Un momento, ya te respondo.", "Dame un segundo, lo reviso.", "Ya te confirmo, un segundito.", "Déjame revisar, un momento."],
   confirmar_dato: [
     "Ese dato prefiero confirmarlo con el equipo para no darte información equivocada. Te escribo por aquí.",
     "Déjame confirmarlo con el equipo y te respondo por aquí.",
@@ -243,6 +270,7 @@ const TU: Record<ReplyKey, string[]> = {
     "Lo confirmo con el equipo y te respondo en cuanto tenga el dato.",
     "Dame un momento para revisarlo con el equipo y te contesto por este medio.",
   ],
+  revisar_persona: ["Déjame revisarlo y te confirmo por aquí.", "Lo reviso y te escribo en un momento.", "Dame un momento, lo verifico y te confirmo por aquí."],
   baja_confirmada: [
     "Entendido, ya no recibirás más mensajes de nuestra parte.",
     "Listo, dejarás de recibir mensajes de {negocio}.",
@@ -310,12 +338,21 @@ const EN: Record<ReplyKey, string[]> = {
     "I had a problem booking it. I'll look into it with the team and write back.",
   ],
   pie_archivo: ["Here is the information.", "Sharing the details with you.", "I'm sending you the information to review.", "Here it is. Let me know if you have any questions."],
+  programa_pedido: [
+    "So glad you're interested! Here is the full day-by-day program.",
+    "Great choice! Here is the complete day-by-day program.",
+  ],
+  programa_pregunta: [
+    "When are you thinking of traveling, and how many people would it be?",
+    "Tell me, when would the trip be and how many of you are coming?",
+  ],
   pasar_a_asesor: [
     "Sure, I'll put you through to an advisor. They'll be with you shortly.",
     "Someone from the team will be with you in a moment.",
     "I'm connecting you with the team, they'll write to you shortly.",
   ],
   espera: ["Give me a few minutes and I'll confirm here.", "One moment, I'll get right back to you.", "Let me check and I'll write back shortly."],
+  un_momento: ["Give me a second, I'll check.", "One moment, please.", "Let me check that for you, one sec.", "Just a moment."],
   confirmar_dato: [
     "I'd rather confirm that with the team so I don't give you wrong information. I'll write back here.",
     "Let me confirm it with the team and I'll get back to you here.",
@@ -328,6 +365,7 @@ const EN: Record<ReplyKey, string[]> = {
     "I'll confirm with the team and reply as soon as I have it.",
     "Give me a moment to review it with the team and I'll answer you here.",
   ],
+  revisar_persona: ["Let me check and I'll confirm here.", "I'll look into it and get back to you here shortly."],
   baja_confirmada: [
     "Understood, you won't receive any more messages from us.",
     "Done, you'll stop receiving messages from {negocio}.",
@@ -395,12 +433,21 @@ const PT: Record<ReplyKey, string[]> = {
     "Tive um problema ao agendar. Verifico com a equipe e te escrevo.",
   ],
   pie_archivo: ["Aqui está a informação.", "Compartilho os detalhes com você.", "Envio a informação para você conferir.", "Aqui está. Qualquer dúvida me fala."],
+  programa_pedido: [
+    "Que alegria receber seu contato! Aqui está o roteiro completo, dia a dia.",
+    "Ótima escolha! Aqui está o roteiro completo, dia a dia.",
+  ],
+  programa_pregunta: [
+    "Para quando você está pensando em viajar, e quantas pessoas são?",
+    "Me conta, para quando seria a viagem e quantas pessoas vão?",
+  ],
   pasar_a_asesor: [
     "Claro, vou te passar para um consultor. Em instantes ele te atende.",
     "Já, já uma pessoa da equipe te atende.",
     "Vou te conectar com a equipe, em breve te escrevem.",
   ],
   espera: ["Me dá uns minutos e te confirmo por aqui.", "Só um momento, já te respondo.", "Vou verificar e te escrevo em seguida."],
+  un_momento: ["Um momento, já te respondo.", "Me dá um segundo, vou verificar.", "Só um instante.", "Deixa eu conferir, um momento."],
   confirmar_dato: [
     "Prefiro confirmar esse dado com a equipe para não te passar informação errada. Te escrevo por aqui.",
     "Deixa eu confirmar com a equipe e te respondo por aqui.",
@@ -413,6 +460,7 @@ const PT: Record<ReplyKey, string[]> = {
     "Confirmo com a equipe e te respondo assim que tiver o dado.",
     "Me dá um momento para ver com a equipe e te respondo por aqui.",
   ],
+  revisar_persona: ["Deixa eu verificar e te confirmo por aqui.", "Vou conferir e já te respondo por aqui."],
   baja_confirmada: [
     "Entendido, você não receberá mais mensagens nossas.",
     "Pronto, você deixará de receber mensagens de {negocio}.",

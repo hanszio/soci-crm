@@ -47,6 +47,23 @@ const prefixes = {
   // 023 — marcas
   brand: "br",
   memberBrand: "mb",
+  // 024 — File del pasajero
+  trip: "tr",
+  // 027 — leads de formulario
+  leadImport: "li",
+  leadImportRow: "lir",
+  emailTemplate: "etpl",
+  // Extensión de WhatsApp Web
+  waWebToken: "wwt",
+  // Campañas de WhatsApp Web
+  waWebCampaign: "wcp",
+  waWebCampaignRecipient: "wcr",
+  waWebCampaignAttachment: "wca",
+  // 028 — canal WhatsApp Web y file del cliente
+  waWebOutbox: "wob",
+  clientFile: "cf",
+  // 029 — asistente personal (MCP)
+  assistantDraft: "adr",
 } as const;
 
 export type IdKind = keyof typeof prefixes;
