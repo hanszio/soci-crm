@@ -3,7 +3,7 @@
   "name": "Soci para WhatsApp Web",
   "version": "0.3.0",
   "description": "Atiende desde WhatsApp Web con el agente de tu marca en Soci.",
-  "permissions": ["storage"],
+  "permissions": ["storage", "notifications"],
   "host_permissions": [
     "https://web.whatsapp.com/*",
     "http://localhost:3100/*",

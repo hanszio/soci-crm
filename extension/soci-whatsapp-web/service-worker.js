@@ -207,6 +207,41 @@ async function campaignEdit(message) {
   return result.status === 404 && !result.ok ? fail(404, "La campaña ya no existe en Soci") : result;
 }
 
+// ---- 030: aviso de traspaso ----
+
+/** Los temas que piden atención ya: el aviso se queda hasta que lo cierren. */
+const URGENT_TOPICS = ["bot", "descuento", "operaciones", "persona"];
+
+function notify(message) {
+  const text = (value, max) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+  const title = text(message.title, 80);
+  if (!title) return Promise.resolve(fail(0, "Aviso vacío"));
+  return new Promise((resolve) => {
+    chrome.notifications.create(
+      `soci-handoff-${Date.now()}`,
+      {
+        type: "basic",
+        iconUrl: "icons/icon-128.png",
+        title,
+        message: text(message.body, 240) || " ",
+        priority: 2,
+        requireInteraction: URGENT_TOPICS.includes(message.topic),
+      },
+      () => resolve({ ok: true })
+    );
+  });
+}
+
+// Clic en el aviso: vuelve a la pestaña de WhatsApp Web.
+chrome.notifications.onClicked.addListener(async (id) => {
+  if (!id.startsWith("soci-handoff-")) return;
+  chrome.notifications.clear(id);
+  const [tab] = await chrome.tabs.query({ url: "https://web.whatsapp.com/*" });
+  if (!tab?.id) return;
+  await chrome.tabs.update(tab.id, { active: true });
+  if (tab.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
+});
+
 function handle(message) {
   switch (message?.type) {
     case "me":
@@ -256,6 +291,8 @@ function handle(message) {
       return outboxReport(message.id, message.body);
     case "outboxFile":
       return outboxFile(message.id);
+    case "notify":
+      return notify(message);
     // Chrome frena los relojes de una pestaña oculta hasta uno por minuto; aquí no.
     case "wait":
       return new Promise((resolve) => {

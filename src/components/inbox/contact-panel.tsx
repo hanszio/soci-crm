@@ -26,6 +26,7 @@ const HANDOFF_LABELS: Record<string, string> = {
   error: "Error del proveedor de IA",
   ventana: "Ventana de 24h cerrada",
   hostilidad: "El cliente se puso hostil — el agente se retiró",
+  pregunta_bot: "Preguntó si habla con un bot — contéstale tú",
   manual_reply: "Respondiste desde el teléfono — IA en pausa",
   cita_agendada: "Cita agendada — el equipo continúa",
   borrar_datos: "Pidió borrar sus datos",

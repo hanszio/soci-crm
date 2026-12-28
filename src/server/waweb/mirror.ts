@@ -7,6 +7,7 @@ import { scoped } from "@/lib/db/tenant";
 import { runAgentTurnExclusive } from "@/server/ai/pipeline";
 import { listActiveItems } from "@/server/catalog/items";
 import { MIRROR_PREFIX } from "@/server/waweb/mirror-identity";
+import { handoffTopic, type HandoffTopic } from "@/server/guard/handoff-topic";
 
 /**
  * Espejo de un chat de WhatsApp Web. La extensión manda la transcripción; aquí
@@ -41,7 +42,8 @@ export type MirrorReply = {
   replies: { text: string }[];
   files: MirrorFile[];
   /** 030 — `summary`: el reporte para quien sigue (null si no hay). */
-  handoff: { reason: string; summary: string | null } | null;
+  /** `topic`: de qué trata, para la notificación de la extensión. */
+  handoff: { reason: string; summary: string | null; topic: HandoffTopic } | null;
   conversationId: string;
 };
 
@@ -159,7 +161,11 @@ export async function replyForChat(auth: Auth, input: ReplyInput): Promise<Mirro
     : [];
   return {
     ...splitReplies(texts, items),
-    handoff: await takeHandoff(auth.organizationId, conversationId),
+    handoff: await takeHandoff(
+      auth.organizationId,
+      conversationId,
+      input.messages.filter((m) => m.dir === "in").map((m) => m.text)
+    ),
     conversationId,
   };
 }
@@ -337,8 +343,9 @@ async function repliesAfterLastInbound(
  */
 async function takeHandoff(
   organizationId: string,
-  conversationId: string
-): Promise<{ reason: string; summary: string | null } | null> {
+  conversationId: string,
+  customerTexts: string[] = []
+): Promise<{ reason: string; summary: string | null; topic: HandoffTopic } | null> {
   const db = getDb();
   const own = ownConversation(organizationId, conversationId);
   const [row] = await db
@@ -355,5 +362,7 @@ async function takeHandoff(
     .update(schema.conversation)
     .set({ handoffAt: null, handoffReason: null, updatedAt: new Date() })
     .where(own);
-  return { reason: row.reason ?? "modelo", summary: row.summary ?? null };
+  const reason = row.reason ?? "modelo";
+  const summary = row.summary ?? null;
+  return { reason, summary, topic: handoffTopic(reason, [summary ?? "", ...customerTexts.slice(-4)].join("\n")) };
 }

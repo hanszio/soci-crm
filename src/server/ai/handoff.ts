@@ -31,7 +31,9 @@ export type HandoffReason =
   | "cita_agendada"
   | "borrar_datos"
   | "pais_restringido"
-  | "relacion";
+  | "relacion"
+  /** 030 — Preguntó si habla con un bot: contesta la persona, no el agente. */
+  | "pregunta_bot";
 
 /**
  * Pasa la conversación a una persona. Vivía en `pipeline.ts`; se movió aquí

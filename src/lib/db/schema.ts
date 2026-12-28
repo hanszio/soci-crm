@@ -589,6 +589,8 @@ export const conversation = pgTable(
         "pais_restringido",
         // relacion = la etiqueta del contacto (conflicto, amigo…) pide que lo atienda una persona (028).
         "relacion",
+        // pregunta_bot = el cliente preguntó si habla con un bot; contesta la persona (030).
+        "pregunta_bot",
       ],
     }),
     /**

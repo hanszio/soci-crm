@@ -130,6 +130,24 @@
     return response.ok ? result : null;
   }
 
+  /** 030 — Qué dice el aviso de escritorio según de qué trata el traspaso. */
+  const HANDOFF_NOTICE = {
+    bot: "pregunta si eres un bot: contéstale tú",
+    descuento: "pide un descuento",
+    operaciones: "ya pagó: pasa a operaciones",
+    cotizacion: "quiere reservar: prepara la cotización",
+    persona: "quiere hablar contigo",
+    dato: "espera un dato que hay que confirmar",
+    otro: "te toca seguir la conversación",
+  };
+
+  function notifyHandoff(current, handoff) {
+    const who = current.title || current.phone || "Un cliente";
+    const what = HANDOFF_NOTICE[handoff.topic] ?? HANDOFF_NOTICE.otro;
+    const body = (handoff.summary || "").split("\n").find((line) => line.trim() && !/^el cliente pregunt/i.test(line)) ?? "";
+    ask({ type: "notify", title: `${who} ${what}`, body, topic: handoff.topic }).catch(() => {});
+  }
+
   function say(key, text, kind = "warn") {
     resultFor(key).message = { text, kind };
     render();
@@ -460,6 +478,7 @@
     // 030 — Un traspaso del automático: sale la despedida (si la hay) y el chat
     // queda en manos de la persona, con el reporte en el panel.
     const handoff = Boolean(result.handoff);
+    if (handoff) notifyHandoff(current, result.handoff);
     if (handoff && result.replies.length === 0 && result.files.length === 0) {
       await setAuto(key, false);
       return render();

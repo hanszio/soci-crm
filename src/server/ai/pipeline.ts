@@ -17,6 +17,7 @@ import { draftHandoffSummary } from "@/server/ai/handoff-summary";
 import { splitChatBubbles } from "@/server/ai/bubbles";
 import { isWaWebMirror } from "@/server/waweb/mirror-identity";
 import { focusFicha } from "@/server/guard/schedule";
+import { asksIfBot } from "@/server/guard/handoff-topic";
 import type { ReplyKey } from "@/server/replies/keys";
 import { polishWording, wantsVoseo } from "@/server/ai/wording";
 import { getSendableItem, listActiveItems, readItemFile } from "@/server/catalog/items";
@@ -306,6 +307,24 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     // Los espejos de WhatsApp Web son siempre `is_test`: un turno real no consulta nada.
     waIdentity: conversation.isTest ? await contactIdentity(organizationId, conversation.contactId) : null,
   });
+
+  // 030 — «¿Eres un bot?» en modo persona: el agente no contesta (no afirma
+  // ser humano ni lo niega). La conversación pasa a la persona real, que
+  // contesta ella misma; la extensión le avisa.
+  if (profile.humanPersona && !courtesyOnly && lastInbound.text && asksIfBot(lastInbound.text)) {
+    const summary = await draftHandoffSummary({
+      organizationId,
+      agentName: profile.name,
+      messages: history.map((m) => ({ direction: m.direction, text: m.text })),
+    });
+    await applyHandoff(
+      conversationId,
+      organizationId,
+      "pregunta_bot",
+      [`El cliente preguntó si habla con un bot: contéstale tú.`, summary].filter(Boolean).join("\n\n")
+    );
+    return;
+  }
 
   // Patrón de respaldo ANTES del LLM (FR-022). Con la política `cita`, pedir
   // un humano se convierte en ofrecer una llamada agendada: el dueño no vive
