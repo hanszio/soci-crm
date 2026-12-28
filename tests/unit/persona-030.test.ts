@@ -131,3 +131,12 @@ describe("030 — frase de la persona", () => {
     }
   });
 });
+
+describe("030 — pregunta sincera por bot", () => {
+  it("la persona no miente: ante «¿eres un bot?» pasa a la persona", async () => {
+    const { renderHumanPersona } = await import("@/server/ai/prompts");
+    const text = renderHumanPersona("Herminia");
+    expect(text).toMatch(/NO afirmes ser humana/);
+    expect(text).toMatch(/handoff/);
+  });
+});
