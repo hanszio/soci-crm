@@ -289,6 +289,12 @@ export function ContactPanel({
                 {HANDOFF_LABELS[conversation.handoffReason ?? ""] ??
                   "La IA está en pausa en esta conversación."}
               </p>
+              {conversation.handoffSummary && (
+                <div className="mt-2">
+                  <p className="text-[12px] font-medium text-warning-text">Para seguir</p>
+                  <p className="mt-0.5 whitespace-pre-wrap text-xs text-warning-text">{conversation.handoffSummary}</p>
+                </div>
+              )}
               <Button
                 size="sm"
                 variant="outline"

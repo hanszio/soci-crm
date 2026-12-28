@@ -34,6 +34,8 @@ const baseActions = [
     ...traveller,
     reason: z.string().optional(),
     farewell: z.string().optional(),
+    /** 030 — Reporte interno para quien sigue: lo que quiere el cliente y lo que falta. */
+    summary: z.string().optional(),
   }),
   // T5.1 — mandar un archivo del catálogo (PDF/imagen). El id se valida
   // contra la org y `active`; lo que no valide se degrada a reply.

@@ -429,12 +429,32 @@
         }
         if (view.sending) nodes.push(note("Trabajando en WhatsApp: no cambies de chat"));
         if (view.message) nodes.push(note(view.message.text, view.message.kind));
-        if (view.handoff) nodes.push(note("El agente sugiere que lo atienda una persona", "warn"));
+        if (view.handoff) nodes.push(handoffCard(view.handoff));
         nodes.push(...view.replies.map((reply, i) => replyCard(reply, i, view.sending)));
         nodes.push(...view.files.map((file) => fileCard(file, view.sending)));
       }
     }
     views.attend.replaceChildren(...nodes.filter(Boolean));
+  }
+
+  /**
+   * 030 — El chat pasó a una persona: el automático se apaga y queda el reporte
+   * de lo conversado (qué quiere el cliente, qué se le dijo, qué falta).
+   */
+  function handoffCard(handoff) {
+    const summary = (handoff.summary ?? "").trim();
+    const copy = button("Copiar reporte", async (e) => {
+      try {
+        await navigator.clipboard.writeText(summary);
+        e.currentTarget.textContent = "Copiado";
+      } catch {
+        e.currentTarget.textContent = "No se pudo copiar";
+      }
+    }, "link");
+    return section("Te toca seguir a ti",
+      note("El automático se apagó en este chat.", "warn"),
+      summary ? h("p", { class: "soci-ext-report", text: summary }) : note("Sin reporte: revisa la conversación."),
+      summary ? copy : null);
   }
 
   const CAMPAIGN_STATUS = {

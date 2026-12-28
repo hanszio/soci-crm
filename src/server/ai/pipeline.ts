@@ -13,6 +13,9 @@ import { publish } from "@/server/events/bus";
 import { isWindowOpen } from "@/server/inbox/window";
 import { SendError, sendMediaMessage, sendText } from "@/server/inbox/send";
 import { bubblesFor, queueFollowUps } from "@/server/jobs/bubbles";
+import { draftHandoffSummary } from "@/server/ai/handoff-summary";
+import { splitChatBubbles } from "@/server/ai/bubbles";
+import { isWaWebMirror } from "@/server/waweb/mirror-identity";
 import { polishWording, wantsVoseo } from "@/server/ai/wording";
 import { getSendableItem, listActiveItems, readItemFile } from "@/server/catalog/items";
 import { isPlainRequest, matchByDuration, prioritize, renderDurationMatch } from "@/server/catalog/match";
@@ -48,7 +51,6 @@ import { getAttributionForConversation } from "@/server/attribution/store";
 import { VERIFY_APPLIES, verifyReply } from "@/server/knowledge/verify";
 import { MAX_FICHAS } from "@/server/jev/questions";
 import { agendaEnabled } from "@/server/agenda/flag";
-import { isWaWebMirror } from "@/server/waweb/mirror";
 import { bookSlot, offerSlots } from "@/server/agenda/agent";
 import { getOffers } from "@/server/agenda/offers";
 import { getSettings } from "@/server/agenda/settings";
@@ -74,6 +76,7 @@ import {
   reviewAuthoredAction,
   shouldDiscardStale,
   restrictToOperations,
+  personaFollowUp,
 } from "@/server/ai/turn-guard";
 
 /**
@@ -458,7 +461,12 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     !courtesyOnly && lastInbound.text
       ? matchByDuration(catalog, lastInbound.text, language, primaryLanguage)
       : null;
-  catalog = prioritize(catalog, durationMatch);
+  // 030 — Lo que ya se le mandó va antes que el resto: su contenido entra al
+  // prompt (con presupuesto) y el agente puede contestar «¿qué incluye?».
+  catalog = prioritize(
+    [...catalog.filter((it) => alreadySent.has(it.id)), ...catalog.filter((it) => !alreadySent.has(it.id))],
+    durationMatch
+  );
   const only = durationMatch?.exact.length === 1 ? durationMatch.exact[0]! : null;
   const requestedItem = only && !alreadySent.has(only.id) ? only : null;
 
@@ -654,6 +662,9 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     }
     clearRetry(conversationId);
     decidedAction = result.data;
+    // 030 — En modo persona, lo que deja algo pendiente («te preparo la
+    // cotización») es un traspaso: lo sigue la misma persona desde el sistema.
+    if (profile.humanPersona) decidedAction = personaFollowUp(decidedAction);
     const knowledge = buildKnowledge({
       businessName: branding?.name ?? "",
       agentName: profile.name,
@@ -688,6 +699,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
               hasActiveBooking: activeBooking,
               allowedDomains: profile.allowedDomains,
               maxChars: profile.maxReplyChars,
+              humanPersona: profile.humanPersona,
             }),
           // Una sola nueva redacción, sin el ciclo de reintentos del proveedor.
           redraft: async (note) => {
@@ -962,9 +974,24 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     }
     case "handoff": {
       if (action.farewell) {
-        await deliverReply(conversation, action.farewell);
+        // 030 — En modo persona la despedida es una respuesta más: sale por partes.
+        await deliverReply(conversation, action.farewell, { split: profile.humanPersona });
       }
-      await applyHandoff(conversationId, organizationId, "modelo");
+      // 030 — El reporte para quien sigue: el del modelo o, en modo persona, uno
+      // redactado aparte. Best-effort: sin reporte el traspaso ocurre igual.
+      const summary =
+        action.summary?.trim() ||
+        (profile.humanPersona
+          ? await draftHandoffSummary({
+              organizationId,
+              agentName: profile.name,
+              messages: [
+                ...history.map((m) => ({ direction: m.direction, text: m.text })),
+                ...(action.farewell ? [{ direction: "out" as const, text: action.farewell }] : []),
+              ],
+            })
+          : null);
+      await applyHandoff(conversationId, organizationId, "modelo", summary);
       return;
     }
   }
@@ -1002,7 +1029,10 @@ async function deliverReply(
 ): Promise<void> {
   disarmHold(conversation.id);
   if (conversation.isTest) {
-    await persistTestOutbound(conversation, text);
+    // 030 — El espejo de WhatsApp Web sí sale por partes: la extensión envía
+    // cada mensaje guardado tal cual. El Laboratorio guarda la respuesta entera.
+    const parts = opts.split && (await isMirrorConversation(conversation)) ? splitChatBubbles(text) : [text];
+    for (const part of parts) await persistTestOutbound(conversation, part);
     return;
   }
   // 022: solo la respuesta conversacional se parte en mensajes. Lo que cierra
@@ -1041,6 +1071,16 @@ async function deliverReply(
     if (err instanceof SendError && err.code === "opted_out") return;
     throw err;
   }
+}
+
+/** ¿La conversación es el espejo de un chat de WhatsApp Web (030)? */
+async function isMirrorConversation(conversation: Conversation): Promise<boolean> {
+  const [row] = await getDb()
+    .select({ waIdentity: schema.contact.waIdentity })
+    .from(schema.contact)
+    .where(eq(schema.contact.id, conversation.contactId))
+    .limit(1);
+  return isWaWebMirror(row?.waIdentity);
 }
 
 /** Mensaje saliente del sandbox: se persiste, JAMÁS toca la API (FR-031). */

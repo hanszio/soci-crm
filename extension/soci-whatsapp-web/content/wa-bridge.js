@@ -23,6 +23,7 @@
   /** Mensajes más viejos que esto no son «nuevos» aunque WhatsApp diga que sí (sincronización tras días sin abrir). */
   const MAX_AGE_S = 24 * 3600;
   const POLL_MS = 500;
+  const ACTIVE_POLL_MS = 700;
   const SLOW_POLL_MS = 5000;
   /** Sin `window.require` a tiempo, se avisa «modo pantalla» y se sigue mirando. */
   const READY_TIMEOUT_MS = 60_000;
@@ -349,6 +350,34 @@
     if (listening) return;
     mod("WAWebCollections").Msg.on("add", onAdd);
     listening = true;
+    setInterval(publishActive, ACTIVE_POLL_MS);
+  }
+
+  /**
+   * 030 — El número del chat abierto, en `<html data-soci-active-chat>`, junto
+   * con su título: el content script identifica el chat por número aunque el
+   * contacto esté guardado con un nombre, y solo si el título coincide con la
+   * cabecera (así un cambio de chat a medias no mezcla uno con otro).
+   */
+  function publishActive() {
+    let value = "";
+    try {
+      const chats = mod("WAWebCollections")?.Chat;
+      const active = chats?.getActive?.() ?? chats?.getModelsArray?.().find((c) => c?.active);
+      const id = active?.id;
+      if (id && individual(id)) {
+        const phone = phoneOf(id);
+        const title = active.formattedTitle ?? active.name ?? active.contact?.name ?? null;
+        if (phone && typeof title === "string" && title.trim()) {
+          value = JSON.stringify({ phone: phone.slice(1), title: title.slice(0, 200) });
+        }
+      }
+    } catch {
+      value = "";
+    }
+    const root = document.documentElement;
+    if (value) root.dataset.sociActiveChat = value;
+    else delete root.dataset.sociActiveChat;
   }
 
   const started = Date.now();

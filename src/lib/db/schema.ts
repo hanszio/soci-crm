@@ -591,6 +591,11 @@ export const conversation = pgTable(
         "relacion",
       ],
     }),
+    /**
+     * 030 — Reporte para quien sigue tras el traspaso: qué quiere el cliente,
+     * qué se le dijo y qué falta. Lo redacta el agente al pasar la conversación.
+     */
+    handoffSummary: text("handoff_summary"),
     lastInboundAt: timestamp("last_inbound_at"),
     lastMessageAt: timestamp("last_message_at"),
     unreadCount: integer("unread_count").notNull().default(0),
@@ -912,6 +917,12 @@ export const agentProfile = pgTable(
     jevMode: text("jev_mode", { enum: ["off", "shadow", "on"] })
       .notNull()
       .default("off"),
+    /**
+     * 030 — El agente es una persona del equipo (p. ej. Herminia) y no «el
+     * asistente»: habla siempre en primera persona y nunca de «un asesor»;
+     * quien sigue tras el traspaso es esa misma persona, con el reporte.
+     */
+    humanPersona: boolean("human_persona").notNull().default(false),
     /** Retraso "humano" antes de contestar, en segundos (T1.2). */
     delayMinSec: integer("delay_min_sec").notNull().default(10),
     delayMaxSec: integer("delay_max_sec").notNull().default(300),

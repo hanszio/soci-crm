@@ -29,6 +29,8 @@ type Profile = {
   formality: "usted" | "tu";
   playbook: "general" | "turismo";
   warmth: "sobria" | "equilibrada" | "calida";
+  /** 030: el agente es una persona del equipo y habla en primera persona. */
+  humanPersona: boolean;
   guardMode: "off" | "shadow" | "on";
   allowedDomains: string[];
   maxReplyChars: number;
@@ -186,6 +188,21 @@ function ProfileSection({
             onChange={(e) => setForm({ ...form, name: e.target.value })}
           />
         </div>
+        <label className="flex items-start gap-2 text-sm">
+          <input
+            type="checkbox"
+            className="mt-0.5"
+            checked={form.humanPersona}
+            onChange={(e) => setForm({ ...form, humanPersona: e.target.checked })}
+          />
+          <span>
+            Es una persona del equipo
+            <span className="block text-xs text-muted-foreground">
+              Habla siempre en primera persona, como {form.name || "esa persona"}, y nunca de «un asesor». Cuando deja algo
+              pendiente (cotización, formulario, pago), pasa la conversación con un reporte para que sigas tú.
+            </span>
+          </span>
+        </label>
         <div className="space-y-1.5">
           <Label htmlFor="agent-tone">Tono</Label>
           <Input

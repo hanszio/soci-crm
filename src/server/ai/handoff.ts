@@ -41,14 +41,18 @@ export type HandoffReason =
 export async function applyHandoff(
   conversationId: string,
   organizationId: string,
-  reason: HandoffReason
+  reason: HandoffReason,
+  /** 030 — Reporte para quien sigue. Omitido, queda el anterior (si había). */
+  summary?: string | null
 ): Promise<void> {
   const db = getDb();
+  const clean = summary?.trim().slice(0, 2000) || null;
   const updated = await db
     .update(schema.conversation)
     .set({
       handoffAt: new Date(),
       handoffReason: reason,
+      ...(clean ? { handoffSummary: clean } : {}),
       updatedAt: new Date(),
     })
     .where(eq(schema.conversation.id, conversationId))

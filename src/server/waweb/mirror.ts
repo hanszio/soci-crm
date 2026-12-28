@@ -6,6 +6,7 @@ import { newId } from "@/lib/db/ids";
 import { scoped } from "@/lib/db/tenant";
 import { runAgentTurnExclusive } from "@/server/ai/pipeline";
 import { listActiveItems } from "@/server/catalog/items";
+import { MIRROR_PREFIX } from "@/server/waweb/mirror-identity";
 
 /**
  * Espejo de un chat de WhatsApp Web. La extensión manda la transcripción; aquí
@@ -39,19 +40,15 @@ export type MirrorFile = { id: string; title: string; url: string };
 export type MirrorReply = {
   replies: { text: string }[];
   files: MirrorFile[];
-  handoff: { reason: string } | null;
+  /** 030 — `summary`: el reporte para quien sigue (null si no hay). */
+  handoff: { reason: string; summary: string | null } | null;
   conversationId: string;
 };
 
 /** Cuántos mensajes guardados se miran para encontrar el solapamiento. */
 const STORED_WINDOW = 200;
 
-const MIRROR_PREFIX = "waweb:";
-
-/** ¿Es el contacto espejo de un chat de WhatsApp Web? */
-export function isWaWebMirror(waIdentity: string | null | undefined): boolean {
-  return waIdentity?.startsWith(MIRROR_PREFIX) ?? false;
-}
+export { isWaWebMirror } from "@/server/waweb/mirror-identity";
 
 /** Un contacto por marca y chat; la clave del chat no queda en claro. */
 export function mirrorIdentity(brandId: string, chatKey: string): string {
@@ -341,11 +338,15 @@ async function repliesAfterLastInbound(
 async function takeHandoff(
   organizationId: string,
   conversationId: string
-): Promise<{ reason: string } | null> {
+): Promise<{ reason: string; summary: string | null } | null> {
   const db = getDb();
   const own = ownConversation(organizationId, conversationId);
   const [row] = await db
-    .select({ at: schema.conversation.handoffAt, reason: schema.conversation.handoffReason })
+    .select({
+      at: schema.conversation.handoffAt,
+      reason: schema.conversation.handoffReason,
+      summary: schema.conversation.handoffSummary,
+    })
     .from(schema.conversation)
     .where(own)
     .limit(1);
@@ -354,5 +355,5 @@ async function takeHandoff(
     .update(schema.conversation)
     .set({ handoffAt: null, handoffReason: null, updatedAt: new Date() })
     .where(own);
-  return { reason: row.reason ?? "modelo" };
+  return { reason: row.reason ?? "modelo", summary: row.summary ?? null };
 }

@@ -33,6 +33,7 @@ export function buildConversationSet(
   if (patch.reactivate) {
     set.handoffAt = null;
     set.handoffReason = null;
+    set.handoffSummary = null;
     set.aiEnabled = patch.aiEnabled ?? true;
   }
   if (patch.markRead) set.unreadCount = 0;
@@ -209,6 +210,7 @@ export function serializeConversation(
     aiEnabled: c.aiEnabled,
     handoffAt: c.handoffAt?.toISOString() ?? null,
     handoffReason: c.handoffReason,
+    handoffSummary: c.handoffSummary ?? null,
     lastInboundAt: c.lastInboundAt?.toISOString() ?? null,
     lastMessageAt: c.lastMessageAt?.toISOString() ?? null,
     unreadCount: c.unreadCount,

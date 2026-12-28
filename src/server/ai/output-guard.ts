@@ -35,6 +35,8 @@ export type OutboundContext = {
   /** Anfitriones de reunión de los conectores activos (`zoom.us`, `meet.google.com`). */
   meetingHosts: string[];
   maxChars: number;
+  /** 030 — El agente es una persona del equipo: con traspaso real, sus promesas en primera persona tienen respaldo. */
+  humanPersona?: boolean;
 };
 
 export type OutboundResult =
@@ -137,6 +139,20 @@ const CANCELADA = new RegExp(
 
 const PERSONA = String.raw`(?:asesor|asesora|companero|companera|colega|agente|persona|humano|especialista|ejecutivo|ejecutiva|encargado|encargada|representante|supervisor|supervisora|gerente|equipo|comercial)`;
 const DET = String.raw`(?:un|una|mi|nuestro|nuestra|el|la|otro|otra)`;
+/** Lo que hace alguien del equipo por el cliente: «te envía», «le confirmará», «te pasa». */
+const ACCION_EQUIPO = String.raw`(?:envia|enviara|manda|mandara|pasa|pasara|confirma|confirmara|escribe|escribira|contacta|contactara|llama|llamara|comparte|compartira|cotiza|cotizara|atiende|atendera)`;
+/**
+ * 030 — «Un asesor te envía todo», «te lo confirma el asesor». Solo cuenta en modo persona
+ * (`promisesFollowUp`): ahí no hay otro asesor y la frase deja algo pendiente. En los demás
+ * modos la guía de turismo la usa a propósito mientras sigue calificando.
+ */
+const ANUNCIO_EQUIPO = new RegExp(
+  [
+    String.raw`\b${DET}\s+${PERSONA}\s+(?:te|le|les)\s+(?:(?:lo|la|los|las)\s+)?${ACCION_EQUIPO}\b`,
+    String.raw`\b(?:te|le|les)\s+(?:(?:lo|la|los|las)\s+)?${ACCION_EQUIPO}\s+(?:${DET}\s+)?${PERSONA}\b`,
+  ].join("|"),
+  "g",
+);
 
 const TRASPASO = new RegExp(
   [
@@ -208,6 +224,30 @@ const PROMESA_OTRA = new RegExp(
   ].join("|"),
   "g",
 );
+// 030 — Lo que la persona deja pendiente para seguir desde el sistema: «te preparo la cotización»,
+// «déjame revisar la disponibilidad», «te paso los datos en un momento».
+const PROMESA_PERSONA = new RegExp(
+  [
+    String.raw`\b(?:te|le|les)\s+(?:preparo|paso|envio|mando|confirmo|cotizo|comparto|hago\s+llegar|reviso|averiguo|consulto)\b[^.?!\n]{0,50}?\b(?:cotizacion|precio|precios|presupuesto|formulario|ficha|datos|disponibilidad|monto|link|enlace|propuesta|todo|reserva)\b`,
+    String.raw`\b(?:dejame|deja\s+que|permiteme|permitame|dejeme)\s+(?:revisar|consultar|confirmar|verificar|averiguar|cotizar|preparar|ver)\b`,
+    String.raw`\b(?:voy|vamos)\s+a\s+(?:preparar|enviar|mandar|pasar|cotizar|confirmar|revisar|verificar|averiguar)(?:te|le|les)?\b`,
+  ].join("|"),
+  "g",
+);
+
+/**
+ * 030 — ¿El texto deja algo para después (un traspaso anunciado o una promesa de enviar,
+ * preparar o confirmar)? En modo persona eso es un traspaso: lo que sigue lo hace la misma
+ * persona desde el sistema. Preguntas y ofrecimientos («¿te preparo la cotización?») no cuentan.
+ */
+export function promisesFollowUp(text: string): boolean {
+  for (const f of afirmaciones(norm(text))) {
+    if (primeraAfirmada(TRASPASO, f) ?? primeraAfirmada(ANUNCIO_EQUIPO, f) ?? contactoDelEquipo(f)) return true;
+    if (primeraAfirmada(PROMESA_PERSONA, f) ?? primeraAfirmada(PROMESA_OTRA, f)) return true;
+  }
+  return false;
+}
+
 // Cubierta por el traspaso real cuando `executed.handoff` es true.
 const CONTACTO_GENERICO = /^(?:nos|me)\s+(?:pondremos|comunicaremos|contactaremos|pondre|comunicare|contactare)\b/;
 
@@ -294,8 +334,9 @@ export function checkOutbound(text: string, ctx: OutboundContext): OutboundResul
     }
   }
 
-  // 4. Promesa de contacto que ningún código envía.
-  for (const f of frases) {
+  // 4. Promesa de contacto que ningún código envía. En modo persona, el traspaso real la respalda:
+  // quien sigue es la misma persona.
+  for (const f of ctx.humanPersona && ctx.executed.handoff ? [] : frases) {
     if (!ctx.capabilities.reminders) {
       const hit = primeraAfirmada(PROMESA_RECORDATORIO, f);
       if (hit) return fallo("unbacked_promise", hit, text);
@@ -339,7 +380,7 @@ export function correctiveNote(rule: OutboundRule): string {
     case "claims_booking":
       return "Tu respuesta anterior afirmaba que una cita quedó agendada o cancelada, pero en este turno no se ejecutó esa acción. Redáctala de nuevo sin afirmarlo: ofrece o pregunta, no des la cita por hecha.";
     case "claims_handoff":
-      return "Tu respuesta anterior afirmaba que una persona del equipo ya fue avisada o se pondrá en contacto, pero en este turno no se hizo el traspaso. Redáctala de nuevo sin afirmarlo.";
+      return "Tu respuesta anterior afirmaba que una persona del equipo ya fue avisada o se pondrá en contacto, pero en este turno no se hizo el traspaso. Si de verdad corresponde pasar la conversación, usa la acción handoff con esa frase en farewell; si no, redáctala de nuevo sin afirmarlo.";
     case "unbacked_amount":
       return "Tu respuesta anterior citaba un monto que no aparece en el conocimiento del negocio. Redáctala de nuevo usando solo montos y porcentajes que estén en la información entregada, o sin cifras.";
     case "foreign_url":

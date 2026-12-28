@@ -11,6 +11,12 @@
   /** Al abrir un chat los mensajes llegan de a poco: lo que aparezca aquí no es nuevo. */
   const SETTLE_MS = 2000;
   const BETWEEN_REPLIES_MS = 1500;
+  /**
+   * Pausa antes del siguiente mensaje de una respuesta por partes: lo que tarda
+   * una persona en escribirlo, con tope (el cliente ya está esperando).
+   */
+  const typingPause = (text) =>
+    Math.round(Math.min(6000, Math.max(1500, (1.2 + (text?.length ?? 0) / 40) * 1000 * (0.85 + 0.3 * Math.random()))));
   const DEFAULTS = {
     server: "https://soci-staging.vibedigital.agency",
     token: "",
@@ -92,7 +98,8 @@
 
   // ---- Sugerencias ----
 
-  async function request(current) {
+  /** `auto`: lo pide el automático, que apaga el chat recién después de enviar la despedida. */
+  async function request(current, { auto = false } = {}) {
     const result = resultFor(current.key);
     if (result.loading) return null;
     Object.assign(result, { loading: true, replies: [], files: [], handoff: null, message: null });
@@ -112,8 +119,10 @@
     } else {
       const { replies = [], files = [], handoff = null } = response.data;
       Object.assign(result, { replies: replies.map((r) => ({ text: r.text })), files: files.map(({ id, title }) => ({ id, title, sent: false })), handoff });
-      if (handoff) await setAuto(current.key, false);
-      else if (replies.length === 0 && files.length === 0) {
+      if (handoff && !auto) await setAuto(current.key, false);
+      else if (handoff) {
+        // nada: el automático envía la despedida y recién entonces se apaga
+      } else if (replies.length === 0 && files.length === 0) {
         result.message = { text: "El agente no propuso ninguna respuesta", kind: "muted" };
       }
     }
@@ -446,8 +455,15 @@
     if (!current || !waitingReply(current) || lastSignature(current) !== sig) return;
     if (resultFor(key).loading || sending || previewOpen()) return;
     seen.get(key).add(sig); // una sola respuesta por mensaje
-    const result = await request(current);
-    if (!result || result.handoff) return;
+    const result = await request(current, { auto: true });
+    if (!result) return;
+    // 030 — Un traspaso del automático: sale la despedida (si la hay) y el chat
+    // queda en manos de la persona, con el reporte en el panel.
+    const handoff = Boolean(result.handoff);
+    if (handoff && result.replies.length === 0 && result.files.length === 0) {
+      await setAuto(key, false);
+      return render();
+    }
     const texts = result.replies.map((r) => r.text);
     const files = unsent(result);
     if (texts.length === 0 && files.length === 0) return;
@@ -462,26 +478,38 @@
       const now = stillSendable(key);
       return Boolean(now && lastInbound(now) === answered);
     };
-    await exclusive(key, async () => {
-      let before = 0;
-      for (let i = 0; i < texts.length; i++) {
-        if (i > 0) await wait(BETWEEN_REPLIES_MS);
-        if (!(i === 0 ? untouched() : unanswered())) return;
-        if (dom.composerText()) return say(key, "Hay un borrador en la caja: el automático no lo pisa");
-        if (previewOpen()) return say(key, "Hay una vista previa abierta: el automático no la toca");
-        before = dom.outgoingCount();
-        if (!(await dom.insertText(texts[i])) || dom.currentChatKey() !== key) {
-          throw new Error("El automático no pudo escribir en la caja");
+    try {
+      await sendAuto();
+    } finally {
+      // Con traspaso, el chat queda en manos de la persona aunque el envío se haya cortado.
+      if (handoff) {
+        await setAuto(key, false);
+        render();
+      }
+    }
+
+    function sendAuto() {
+      return exclusive(key, async () => {
+        let before = 0;
+        for (let i = 0; i < texts.length; i++) {
+          if (i > 0) await wait(typingPause(texts[i]));
+          if (!(i === 0 ? untouched() : unanswered())) return;
+          if (dom.composerText()) return say(key, "Hay un borrador en la caja: el automático no lo pisa");
+          if (previewOpen()) return say(key, "Hay una vista previa abierta: el automático no la toca");
+          before = dom.outgoingCount();
+          if (!(await dom.insertText(texts[i])) || dom.currentChatKey() !== key) {
+            throw new Error("El automático no pudo escribir en la caja");
+          }
+          if (!(await dom.clickSend())) throw new Error("El automático no encontró el botón de enviar");
         }
-        if (!(await dom.clickSend())) throw new Error("El automático no encontró el botón de enviar");
-      }
-      if (files.length === 0) return;
-      if (texts.length > 0) {
-        if (!(await dom.waitForSent(before, texts.at(-1)))) throw new Error("No se vio salir el texto: falta enviar el archivo");
-        await wait(BETWEEN_REPLIES_MS);
-      }
-      await sendFiles(key, files, unanswered, texts.length > 0 ? unanswered : untouched);
-    });
+        if (files.length === 0) return;
+        if (texts.length > 0) {
+          if (!(await dom.waitForSent(before, texts.at(-1)))) throw new Error("No se vio salir el texto: falta enviar el archivo");
+          await wait(BETWEEN_REPLIES_MS);
+        }
+        await sendFiles(key, files, unanswered, texts.length > 0 ? unanswered : untouched);
+      });
+    }
   }
 
   // ---- Ajustes ----
@@ -581,6 +609,12 @@
       setTimeout(schedule, SETTLE_MS + 50);
     }
     chat = current;
+    // 030 — Un chat que ahora se identifica por número hereda el automático
+    // que tenía guardado por su nombre.
+    if (current && current.legacyKey !== current.key && !(current.key in settings.autoByChat)
+        && current.legacyKey in settings.autoByChat) {
+      void setAuto(current.key, settings.autoByChat[current.legacyKey]);
+    }
     // Se envió o se descartó desde WhatsApp, o se cambió de chat.
     const gone = staged && !sending && (current?.key !== staged.key || !previewOpen());
     if (gone) staged = null;

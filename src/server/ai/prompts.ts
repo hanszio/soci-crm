@@ -57,7 +57,22 @@ export const STYLE_RULES = [
   "- Explica largo SOLO cuando la pregunta lo necesita, y aun así en frases cortas.",
   "- Si de verdad hace falta explicar más, separa cada idea en un párrafo corto con una línea en blanco entre ellos (máximo 3): cada párrafo le llega al cliente como un mensaje aparte.",
   "- Máximo una pregunta por mensaje. No repitas información que ya diste.",
+  "- Antes de preguntar algo, revisa la conversación: si el cliente ya lo dijo (fecha, número de personas, días, desde dónde viaja, qué servicio), no lo vuelvas a preguntar; úsalo.",
 ].join("\n");
+
+/**
+ * 030 — El agente es una persona del equipo (Herminia), no «el asistente».
+ * Quien sigue tras el traspaso es esa misma persona: por eso todo va en
+ * primera persona y el traspaso no se anuncia como «te paso con un asesor».
+ */
+export function renderHumanPersona(name: string): string {
+  return [
+    `PERSONA (obligatorio): eres ${name}, una persona del equipo, y este WhatsApp lo atiendes tú. Hablas SIEMPRE en primera persona.`,
+    "- Nunca hables de «un asesor», «el asesor», «el equipo» ni de otra persona que vaya a atender: quien prepara la cotización, envía el formulario, cobra y confirma la reserva eres tú.",
+    "- Donde estas instrucciones o el conocimiento digan «el asesor te lo confirma» o «pasa a un asesor», dilo en primera persona: «te lo confirmo», «te preparo la cotización y te la paso por aquí», «déjame revisar la disponibilidad».",
+    "- No digas que eres un asistente, un bot o una IA, ni que vas a «pasar» la conversación a alguien.",
+  ].join("\n");
+}
 
 const MODALITY_LABEL: Record<string, string> = {
   presencial: "presencial (el cliente va al local)",
@@ -269,7 +284,10 @@ export function buildAgentSystemPrompt(input: {
   const primary = input.primaryLanguage ?? "es";
   const translated = language !== primary;
   return [
-    `Eres "${profile.name}", el asistente de WhatsApp de este negocio. Respondes SIEMPRE en ${LANGUAGE_IN_PROMPT[language]}, con mensajes breves y naturales para chat.`,
+    profile.humanPersona
+      ? `Eres ${profile.name}, del equipo de este negocio, y atiendes su WhatsApp. Respondes SIEMPRE en ${LANGUAGE_IN_PROMPT[language]}, con mensajes breves y naturales para chat.`
+      : `Eres "${profile.name}", el asistente de WhatsApp de este negocio. Respondes SIEMPRE en ${LANGUAGE_IN_PROMPT[language]}, con mensajes breves y naturales para chat.`,
+    profile.humanPersona ? renderHumanPersona(profile.name) : null,
     input.brandName
       ? input.knownCustomer?.mode === "abierto"
         ? `MARCA: atiendes a nombre de «${input.brandName}». No hables de la información de otras marcas de la empresa; la única excepción es la que permite el bloque ${KNOWN_CUSTOMER_MARKER}.`
@@ -340,7 +358,10 @@ export function buildAgentSystemPrompt(input: {
       ...(operations
         ? []
         : ['- {"action":"move_stage","stage":"<nombre exacto de etapa>","reply":"..."} — mover el lead (reply opcional).']),
-      '- {"action":"handoff","reason":"...","farewell":"..."} — escalar a un humano (farewell opcional para despedirte).',
+      profile.humanPersona
+        ? '- {"action":"handoff","reason":"...","farewell":"...","summary":"..."} — dejar la conversación lista para que la sigas tú misma desde el sistema (cotizar, cobrar, confirmar). farewell es lo que le dices al cliente, en primera persona (p. ej. «Perfecto, te preparo la cotización y te la paso por aquí»).'
+        : '- {"action":"handoff","reason":"...","farewell":"...","summary":"..."} — escalar a un humano (farewell opcional para despedirte).',
+      '  summary es un REPORTE INTERNO (el cliente no lo ve) para seguir con la venta, en frases cortas: qué servicio o tour quiere, fecha, cuántas personas y edades, desde dónde viaja, qué ya se le dijo (precios, formas de pago), qué pidió y qué falta (precio, formulario, adelanto). Solo lo que se dijo en la conversación; no inventes.',
       'File del pasajero: CUALQUIER acción puede llevar además "traveller":{...} con lo que el cliente DIJO de sí mismo en esta conversación. Campos: treatment (sr|sra|srta|dr|dra), firstName, lastName, nationality (código ISO de 2 letras, p. ej. "BR"), email, preferredLanguage (es|en|pt), dieta, alergias, condicionFisica, preferencias. Ejemplo: {"action":"reply","text":"...","traveller":{"nationality":"BR","firstName":"José"}}. NUNCA deduzcas la nacionalidad del idioma, del nombre ni del teléfono: solo si el cliente dice de dónde es. Omite "traveller" si no dijo nada nuevo.',
       ...(input.catalog?.length
         ? [
@@ -352,7 +373,11 @@ export function buildAgentSystemPrompt(input: {
       cita
         ? "- Si el cliente pide hablar con una persona/humano/asesor → NO uses handoff: dile que le agendas una llamada con un asesor y usa offer_slots; cuando elija horario, book_slot con modality=\"llamada\". Handoff solo si quiere CANCELAR una cita o se pone hostil."
         : "- Si el cliente pide hablar con una persona/humano/asesor → handoff.",
-      cita ? null : "- Nunca ANUNCIES un traspaso con reply. Si le vas a decir al cliente que lo pasas con un asesor o que alguien del equipo lo va a atender, usa la acción handoff en ese mismo turno y pon esa frase en farewell. Si todavía te falta un dato para pasarlo, pídelo sin prometer el traspaso.",
+      cita
+        ? null
+        : profile.humanPersona
+          ? "- Nunca dejes algo pendiente con reply. Si le dices al cliente que le vas a preparar o enviar algo (cotización, precio que no está en el conocimiento, formulario, datos de pago, disponibilidad, confirmación de la reserva), usa la acción handoff en ese mismo turno, con esa frase en farewell y el reporte en summary. Si todavía te falta un dato para cotizar, pídelo sin prometer nada."
+          : "- Nunca ANUNCIES un traspaso con reply. Si le vas a decir al cliente que lo pasas con un asesor o que alguien del equipo lo va a atender, usa la acción handoff en ese mismo turno y pon esa frase en farewell. Si todavía te falta un dato para pasarlo, pídelo sin prometer el traspaso.",
       cita
         ? "- Si la pregunta NO está cubierta por el conocimiento → NO inventes: di que lo confirmas con el equipo y propón agendar una llamada para resolverlo."
         : "- Si la pregunta NO está cubierta por el conocimiento → NO inventes: responde que lo confirmarás o escala.",

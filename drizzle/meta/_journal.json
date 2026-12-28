@@ -253,6 +253,13 @@
       "when": 1798130731749,
       "tag": "0035_asistente_mcp",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798490684414,
+      "tag": "0036_persona_reporte",
+      "breakpoints": true
     }
   ]
 }

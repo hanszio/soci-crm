@@ -170,7 +170,25 @@
     return digits.length >= 8 && digits.length <= 15 ? digits : null;
   }
 
-  const keyFrom = (title) => phoneFrom(title) ?? collapse(title).toLowerCase().slice(0, 200);
+  /**
+   * 030 — El número que publicó el puente para el chat abierto, solo si es de
+   * este mismo título: un contacto guardado («Ventas») se identifica por número.
+   */
+  function bridgePhone(title) {
+    try {
+      const raw = document.documentElement.dataset.sociActiveChat;
+      if (!raw) return null;
+      const active = JSON.parse(raw);
+      const same = collapse(String(active?.title ?? "").replace(/[\u202a-\u202e]/g, "")) === title.replace(/[\u202a-\u202e]/g, "");
+      return same && /^\d{8,15}$/.test(active?.phone ?? "") ? active.phone : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** La clave de siempre: el título del chat, normalizado. */
+  const titleKey = (title) => collapse(title).toLowerCase().slice(0, 200);
+  const keyFrom = (title) => phoneFrom(title) ?? bridgePhone(title) ?? titleKey(title);
 
   function currentChatKey() {
     const title = titleOf(titleElement());
@@ -211,8 +229,10 @@
     const lastDir = [...rows.values()].at(-1) || messages.at(-1)?.dir || null;
     return {
       key: keyFrom(title),
+      /** 030 — La clave por título, para heredar lo guardado antes de identificar por número. */
+      legacyKey: titleKey(title),
       title: title.slice(0, MAX_TITLE),
-      phone: phoneFrom(title),
+      phone: phoneFrom(title) ?? bridgePhone(title),
       isGroup: looksLikeGroup(everything, rows, titleEl),
       blocked: Boolean(first(sel().blocked)) || !first(sel().composer),
       messages,

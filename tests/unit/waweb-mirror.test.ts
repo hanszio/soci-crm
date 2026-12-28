@@ -181,7 +181,7 @@ describe("agenda apagada en los espejos", () => {
   const profile = {
     id: "agp_1", organizationId: "org_1", brandId: "br_test", enabled: true, name: "Leo", tone: null,
     instructions: null, escalationRules: null, greeting: null, escalationMode: "cita" as const,
-    delayMinSec: 10, delayMaxSec: 300, jevMode: "off" as const, formality: "usted" as const,
+    delayMinSec: 10, delayMaxSec: 300, jevMode: "off" as const, humanPersona: false, formality: "usted" as const,
     playbook: "general" as const, warmth: "equilibrada" as const, guardMode: "shadow" as const,
     allowedDomains: [] as string[], maxReplyChars: 900, languages: ["es"] as ("es" | "en" | "pt")[],
     createdAt: new Date(), updatedAt: new Date(),

@@ -14,6 +14,7 @@
   },
   "profile": {
     "name": "Herminia",
+    "humanPersona": true,
     "enabled": true,
     "escalationMode": "humano",
     "jevMode": "on",

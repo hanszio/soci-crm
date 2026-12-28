@@ -221,7 +221,7 @@ describe("agente: bloque «Cliente conocido»", () => {
     escalationMode: "humano" as const,
     delayMinSec: 10,
     delayMaxSec: 300,
-    jevMode: "off" as const,
+    jevMode: "off" as const, humanPersona: false,
     formality: "usted" as const, playbook: "general" as const, warmth: "equilibrada" as const,
     guardMode: "shadow" as const,
     allowedDomains: [] as string[],
