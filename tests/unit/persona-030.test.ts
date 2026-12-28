@@ -120,3 +120,14 @@ describe("030 — prompt y reporte", () => {
     ).toBe("Cliente: hola buenas\nHerminia: ¡Hola! ¿En qué te ayudo?");
   });
 });
+
+describe("030 — frase de la persona", () => {
+  it("revisar_persona existe en todo trato e idioma, sin «equipo» ni «asesor»", async () => {
+    const { defaultVariants } = await import("@/server/replies/keys");
+    for (const [formality, language] of [["usted", "es"], ["tu", "es"], ["tu", "en"], ["tu", "pt"]] as const) {
+      const phrases = defaultVariants(formality, language).revisar_persona;
+      expect(phrases.length).toBeGreaterThan(0);
+      for (const p of phrases) expect(p).not.toMatch(/equipo|asesor|team|advisor|equipe|consultor/i);
+    }
+  });
+});

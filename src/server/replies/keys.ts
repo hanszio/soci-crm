@@ -41,6 +41,7 @@ export const REPLY_KEYS = [
   "un_momento",
   "confirmar_dato",
   "respuesta_segura",
+  "revisar_persona",
   "baja_confirmada",
   "borrar_datos_recibido",
   "audio_no_entendido",
@@ -72,6 +73,7 @@ export const REPLY_KEY_META: Record<ReplyKey, { label: string; hint: string; gro
   un_momento: { group: "Conversación", label: "Un momento", hint: "Aviso corto cuando la respuesta tarda unos segundos en estar lista." },
   confirmar_dato: { group: "Otros", label: "Confirmar un dato", hint: "Cuando la respuesta redactada traía un dato que no está en el conocimiento." },
   respuesta_segura: { group: "Otros", label: "Respuesta que no pasó la revisión", hint: "Cuando la respuesta redactada no pasó la revisión." },
+  revisar_persona: { group: "Otros", label: "Lo reviso yo (persona)", hint: "Con el agente como persona del equipo: cuando un dato no se puede dar ahora y la conversación pasa a esa persona. En primera persona, sin «el equipo»." },
   baja_confirmada: { group: "Otros", label: "Baja confirmada", hint: "Cuando el cliente pide que no le escriban más." },
   borrar_datos_recibido: { group: "Otros", label: "Solicitud de borrado recibida", hint: "Cuando el cliente pide que borren sus datos. Usa {negocio}." },
   audio_no_entendido: { group: "Otros", label: "Nota de voz no entendida", hint: "Cuando llega una nota de voz que no se pudo entender." },
@@ -165,6 +167,7 @@ const USTED: Record<ReplyKey, string[]> = {
     "Lo confirmo con el equipo y le respondo en cuanto tenga el dato.",
     "Deme un momento para revisarlo con el equipo y le contesto por este medio.",
   ],
+  revisar_persona: ["Déjeme revisarlo y le confirmo por aquí.", "Lo reviso y le escribo en un momento.", "Permítame un momento, lo verifico y le confirmo por aquí."],
   baja_confirmada: [
     "Entendido, ya no recibirá más mensajes de nuestra parte.",
     "Listo, dejará de recibir mensajes de {negocio}.",
@@ -267,6 +270,7 @@ const TU: Record<ReplyKey, string[]> = {
     "Lo confirmo con el equipo y te respondo en cuanto tenga el dato.",
     "Dame un momento para revisarlo con el equipo y te contesto por este medio.",
   ],
+  revisar_persona: ["Déjame revisarlo y te confirmo por aquí.", "Lo reviso y te escribo en un momento.", "Dame un momento, lo verifico y te confirmo por aquí."],
   baja_confirmada: [
     "Entendido, ya no recibirás más mensajes de nuestra parte.",
     "Listo, dejarás de recibir mensajes de {negocio}.",
@@ -361,6 +365,7 @@ const EN: Record<ReplyKey, string[]> = {
     "I'll confirm with the team and reply as soon as I have it.",
     "Give me a moment to review it with the team and I'll answer you here.",
   ],
+  revisar_persona: ["Let me check and I'll confirm here.", "I'll look into it and get back to you here shortly."],
   baja_confirmada: [
     "Understood, you won't receive any more messages from us.",
     "Done, you'll stop receiving messages from {negocio}.",
@@ -455,6 +460,7 @@ const PT: Record<ReplyKey, string[]> = {
     "Confirmo com a equipe e te respondo assim que tiver o dado.",
     "Me dá um momento para ver com a equipe e te respondo por aqui.",
   ],
+  revisar_persona: ["Deixa eu verificar e te confirmo por aqui.", "Vou conferir e já te respondo por aqui."],
   baja_confirmada: [
     "Entendido, você não receberá mais mensagens nossas.",
     "Pronto, você deixará de receber mensagens de {negocio}.",

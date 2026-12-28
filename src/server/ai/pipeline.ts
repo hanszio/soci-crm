@@ -17,6 +17,7 @@ import { draftHandoffSummary } from "@/server/ai/handoff-summary";
 import { splitChatBubbles } from "@/server/ai/bubbles";
 import { isWaWebMirror } from "@/server/waweb/mirror-identity";
 import { focusFicha } from "@/server/guard/schedule";
+import type { ReplyKey } from "@/server/replies/keys";
 import { polishWording, wantsVoseo } from "@/server/ai/wording";
 import { getSendableItem, listActiveItems, readItemFile } from "@/server/catalog/items";
 import { isPlainRequest, matchByDuration, prioritize, renderDurationMatch } from "@/server/catalog/match";
@@ -280,7 +281,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         business: branding?.name ?? profile.name,
       })
     : null;
-  const say = await loadSay({
+  const bankSay = await loadSay({
     organizationId,
     brandId,
     formality: profile.formality,
@@ -289,6 +290,10 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     language,
     primaryLanguage,
   });
+  // 030 — En modo persona no hay «asesor» ni «equipo» al que pasar o con quien
+  // confirmar: esas frases salen en primera persona.
+  const say: typeof bankSay = (key, slots) =>
+    bankSay(profile.humanPersona && PERSONA_SWAPPED_KEYS.has(key) ? "revisar_persona" : key, slots);
 
   // Ventana cerrada: el agente JAMÁS envía texto libre → handoff 'ventana'.
   if (!conversation.isTest && !isWindowOpen(conversation.lastInboundAt)) {
@@ -683,6 +688,7 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
     // una respuesta descartada por una regla no llega a Jev. Un error aquí
     // jamás tumba el turno: sigue como si la regla no existiera.
     let guardFallback = false;
+    let jevBlocked = false;
     try {
       const mode = profile.guardMode;
       if ((mode === "shadow" || mode === "on") && authoredText(decidedAction) !== null) {
@@ -753,8 +759,14 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
         if (applied) {
           console.warn(`[conocimiento] respuesta sin respaldo (${verification.unsupported.toFixed(2)}); sale la frase de confirmar`);
           decidedAction = { action: "reply", text: say("confirmar_dato") };
+          jevBlocked = true;
         }
       }
+    }
+    // 030 — En modo persona, la frase de respaldo («lo reviso y te confirmo»)
+    // promete volver: es un traspaso, para que la persona lo vea y conteste.
+    if (profile.humanPersona && (guardFallback || jevBlocked) && decidedAction.action === "reply") {
+      decidedAction = { action: "handoff", reason: "dato por confirmar", farewell: decidedAction.text };
     }
     // 024 — Lo que el cliente dijo de sí mismo va al File. Best-effort: anotar
     // la nacionalidad jamás puede costar la respuesta.
@@ -1078,6 +1090,9 @@ async function deliverReply(
     throw err;
   }
 }
+
+/** 030 — Frases que nombran a un asesor o al equipo: en modo persona sale `revisar_persona`. */
+const PERSONA_SWAPPED_KEYS = new Set<ReplyKey>(["pasar_a_asesor", "confirmar_dato", "respuesta_segura", "espera"]);
 
 /** ¿La conversación es el espejo de un chat de WhatsApp Web (030)? */
 async function isMirrorConversation(conversation: Conversation): Promise<boolean> {
