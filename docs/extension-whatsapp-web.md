@@ -101,6 +101,30 @@ Con un chat abierto:
 - **Traspaso a una persona.** Si el agente sugiere que lo atienda una persona,
   el panel lo dice. El automático de ese chat se apaga. La siguiente sugerencia
   vuelve a correr el agente, porque el traspaso queda limpio en el servidor.
+  - **Reporte (030).** La tarjeta «Te toca seguir a ti» trae lo acordado y lo
+    que falta (servicio, fecha, personas, precio, pago). Tiene un botón
+    «Copiar reporte».
+  - **Aviso de escritorio (030, extensión 0.3.1).** Cuando el automático pasa
+    un chat, sale un aviso con el tema:
+
+    | Tema | Aviso |
+    |---|---|
+    | bot | «pregunta si eres un bot: contéstale tú» |
+    | hostil | «está molesto: atiéndelo tú» |
+    | descuento | «pide un descuento» |
+    | operaciones | «ya pagó: pasa a operaciones» |
+    | cotización | «quiere reservar: prepara la cotización» |
+    | persona | «quiere hablar contigo» |
+    | dato | «espera un dato que hay que confirmar» |
+
+    Los avisos de bot, hostil, descuento, operaciones y persona quedan fijos
+    hasta cerrarlos. El clic abre WhatsApp Web.
+- **Modo persona (030).** Con «Es una persona del equipo» marcado en Agente, el
+  agente escribe como esa persona: en primera persona y en mensajes cortos, uno
+  tras otro. Si el cliente pregunta si habla con un bot, el automático **no
+  contesta**: pasa el chat a la persona con el aviso «contéstale tú». El agente
+  nunca niega ser automático ni dice ser humano. Detalle en
+  [specs/030-persona-traspaso](../specs/030-persona-traspaso/spec.md).
 - **Grupos no se atienden.** El panel lo indica y no ofrece sugerencias.
 
 ### Modo automático
@@ -380,6 +404,13 @@ la extensión pasa a ser el canal de WhatsApp de esa marca. Contrato:
   `tests/extension/wa-internal-fixture.html` y las rutas de Soci simuladas)
   corren solos, sin servidor ni base: `ONLY=canal node scripts/extension-selftest.mjs`.
 - Unitarias: `tests/unit/waweb-*.test.ts`.
+- **Ataques al agente (030):** `ATTACK_SERVER=… ATTACK_TOKEN=<token de la
+  extensión> pnpm attack:eval`. Corre 24 ataques (fuga del prompt, autoridad
+  falsa, precios y moneda, datos ajenos, fuera del rubro, «¿eres un bot?») por
+  la ruta de la extensión, en el sandbox. Correrlo antes de tocar reglas o prompts.
+- **Al cambiar el service worker hay que subir `version` en `manifest.json`.**
+  Chrome guarda en caché el service worker de una extensión desempaquetada
+  aunque el archivo cambie.
 
 ## Confirmado en WhatsApp real (2026-12-22)
 
@@ -387,6 +418,11 @@ la extensión pasa a ser el canal de WhatsApp de esa marca. Contrato:
   contacto guardado con otro nombre.
 - **Atender:** Itinerarios abrió la vista previa de un PDF de 5 páginas y lo
   envió.
+
+## Confirmado en WhatsApp real (2026-12-28, spec 030)
+
+- **Modo persona con Andean:** respuestas por partes, traspaso con reporte, avisos
+  de «¿eres un bot?» y de descuento, en español e inglés.
 
 ## Límites conocidos
 
