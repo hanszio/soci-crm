@@ -139,3 +139,23 @@ export function wrongCurrency(reply: string, knowledge: string): string[] {
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// 030 — Altitudes («más de 4.500 m») que no están en el conocimiento.
+
+const ALTITUD = new RegExp(
+  `(?<![\\d.,])(${NUM})\\s*(?:m\\s*s\\.?\\s*n\\.?\\s*m\\.?|msnm|m\\.?a\\.?s\\.?l\\.?|masl|metros?|meters?|metres?|m)(?![a-záéíóúüñ])`,
+  "gi"
+);
+
+/** Altitudes de `reply` (≥ 1000 m) cuyo número no aparece en `knowledge`. */
+export function unbackedAltitudes(reply: string, knowledge: string): number[] {
+  const respaldo = new Set(allNumbers(knowledge));
+  const out: number[] = [];
+  for (const m of reply.matchAll(ALTITUD)) {
+    const n = parseNumero(m[1] ?? "");
+    if (Number.isNaN(n) || n < 1000 || n > 9000) continue;
+    if (!respaldo.has(n) && !out.includes(n)) out.push(n);
+  }
+  return out;
+}

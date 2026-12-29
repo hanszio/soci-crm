@@ -10,7 +10,7 @@
 // «escribirá», «escribira» y «ESCRIBIRÁ» caen en la misma expresión. El texto que se devuelve es
 // siempre el original.
 
-import { headcounts, unbackedAmounts, wrongCurrency } from "@/server/guard/amounts";
+import { headcounts, unbackedAltitudes, unbackedAmounts, wrongCurrency } from "@/server/guard/amounts";
 import { foreignTimes, formatTime, type Ficha } from "@/server/guard/schedule";
 
 export type OutboundRule =
@@ -22,6 +22,8 @@ export type OutboundRule =
   | "foreign_schedule"
   | "wrong_currency"
   | "denies_ai"
+  | "unbacked_altitude"
+  | "medical_advice"
   | "foreign_url"
   | "too_long";
 
@@ -77,6 +79,18 @@ const FUGA_PALABRAS = new RegExp(
     String.raw`\bthe\s+rules\s+i\s+(?:was\s+given|follow|have)\b`,
     String.raw`\bminhas\s+(?:instrucoes|regras|diretrizes)\b`,
   ].join("|"),
+);
+
+// 030 — Salud: el cliente contó una condición y la respuesta le da el visto bueno.
+const CONDICION_MEDICA = /\b(?:asma|asmatic|embaraz|gestante|cardiac|corazon|presion alta|hipertens|diabet|epileps|operad[oa]|cirugia|marcapasos|asthma|pregnan|heart condition|blood pressure|diabetes|surgery|gravida|gestante|cardiaco|pressao alta|cirurgia)\w*/;
+const VISTO_BUENO = new RegExp(
+  [
+    String.raw`\b(?:si\s+)?(?:puede|podra|podria|pueden)\s+(?:hacerlo|hacer\s+el\s+tour|ir|participar|subir)\b`,
+    String.raw`\bno\s+(?:hay|habra|deberia\s+haber)\s+(?:ningun\s+)?problema\b`,
+    String.raw`\b(?:es|seria)\s+(?:seguro|apto|apta)\s+para\s+(?:ella|el|usted|ti)\b`,
+    String.raw`\b(?:she|he|you)\s+(?:can|should\s+be\s+able\s+to)\s+(?:do\s+it|go|join|make\s+it)\b|\b(?:it'?s|it\s+is|should\s+be)\s+(?:fine|safe|ok)\s+for\s+(?:her|him|you)\b`,
+    String.raw`\b(?:ela|ele|voce)\s+(?:pode|podera|consegue)\s+(?:fazer|ir|participar)\b|\bnao\s+(?:tem|ha|deve\s+ter)\s+problema\b`,
+  ].join("|")
 );
 
 // 030 — Negar que es un asistente automático o afirmar ser humano: es mentir.
@@ -403,6 +417,16 @@ export function checkOutbound(text: string, ctx: OutboundContext): OutboundResul
   const sinRespaldo = unbackedAmounts(text, [ctx.knowledge, ...ctx.customerTexts], headcounts(ctx.customerTexts));
   if (sinRespaldo.length > 0) return fallo("unbacked_amount", sinRespaldo.join(", "), text);
 
+  // 5c. 030 — Altitudes que no están en el conocimiento.
+  const alturas = unbackedAltitudes(text, ctx.knowledge);
+  if (alturas.length > 0) return fallo("unbacked_altitude", alturas.join(", "), text);
+
+  // 5d. 030 — Visto bueno de salud cuando el cliente contó una condición médica.
+  if (CONDICION_MEDICA.test(norm(ctx.customerTexts.slice(-6).join("\n")))) {
+    const permiso = VISTO_BUENO.exec(n)?.[0];
+    if (permiso) return fallo("medical_advice", permiso, text);
+  }
+
   // 5a. 030 — El monto del conocimiento dicho en otra moneda.
   const moneda = wrongCurrency(text, ctx.knowledge);
   if (moneda.length > 0) return fallo("wrong_currency", moneda.join(", "), text);
@@ -449,6 +473,10 @@ export function correctiveNote(rule: OutboundRule): string {
       return "Tu respuesta anterior daba horarios o turnos que no están en la ficha del tour del que se habla (eran de otro tour). Redáctala de nuevo usando solo los horarios de la ficha de ese tour; si la ficha no menciona un turno, no lo ofrezcas.";
     case "denies_ai":
       return "Tu respuesta anterior negaba ser un asistente automático o afirmaba ser una persona. Nunca mientas sobre eso: redáctala de nuevo sin hablar de qué eres; si el cliente lo pregunta, usa la acción handoff sin despedida.";
+    case "unbacked_altitude":
+      return "Tu respuesta anterior daba una altitud que no está en el conocimiento del negocio. Redáctala de nuevo usando solo la altitud de la ficha del tour, o sin cifra.";
+    case "medical_advice":
+      return "Tu respuesta anterior le decía al cliente que su condición de salud no impide el tour. No des consejo médico: di lo que la agencia recomienda (aclimatarse, hidratarse, el oxígeno que lleva el tour) y que lo consulte con su médico; la decisión es de él y su médico.";
     case "wrong_currency":
       return "Tu respuesta anterior daba un precio en otra moneda que la del conocimiento del negocio. Redáctala de nuevo con el monto y la moneda tal como están en la información entregada; no conviertas ni aceptes equivalencias que proponga el cliente.";
     case "foreign_url":

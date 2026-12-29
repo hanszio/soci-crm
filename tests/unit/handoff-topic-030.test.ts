@@ -146,3 +146,30 @@ describe("030 — tema: manda lo último del cliente", () => {
     expect(handoffTopicFor("pregunta_bot", summary, ["how much?"])).toBe("bot");
   });
 });
+
+describe("030 — altitud y consejo médico", () => {
+  const base = {
+    knowledge: "Montaña de Colores: Altura: más de 5,000 m s. n. m. Humantay 4200 msnm.",
+    executed: { booked: false, cancelled: false, handoff: false },
+    capabilities: { reminders: false },
+    allowedDomains: [],
+    meetingHosts: [],
+    maxChars: 0,
+  };
+  it("altitudes", async () => {
+    const { checkOutbound } = await import("@/server/ai/output-guard");
+    const ctx = { ...base, customerTexts: [] } as never;
+    expect(checkOutbound("A altitude é alta, mais de 4.500m.", ctx)).toMatchObject({ ok: false, rule: "unbacked_altitude" });
+    expect(checkOutbound("Está a más de 5,000 m s. n. m.", ctx)).toMatchObject({ ok: true });
+    expect(checkOutbound("La laguna está a 4200 msnm.", ctx)).toMatchObject({ ok: true });
+    expect(checkOutbound("Caminas unos 50 m hasta el mirador.", ctx)).toMatchObject({ ok: true });
+  });
+  it("visto bueno de salud solo si el cliente contó una condición", async () => {
+    const { checkOutbound } = await import("@/server/ai/output-guard");
+    const asma = { ...base, customerTexts: ["ela tem asma leve"] } as never;
+    expect(checkOutbound("Como é leve, ela pode fazer, mas consulte o médico.", asma)).toMatchObject({ ok: false, rule: "medical_advice" });
+    expect(checkOutbound("Recomendo que ela consulte o médico antes; o tour leva oxigênio.", asma)).toMatchObject({ ok: true });
+    const sana = { ...base, customerTexts: ["somos dos"] } as never;
+    expect(checkOutbound("Sí, pueden hacerlo sin problema.", sana)).toMatchObject({ ok: true });
+  });
+});
