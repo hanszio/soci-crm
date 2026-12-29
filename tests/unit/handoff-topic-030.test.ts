@@ -122,3 +122,17 @@ describe("030 — despedida en modo persona sin terceros", () => {
     expect(namesThirdParty(text)).toBe(expected);
   });
 });
+
+describe("030 — promesas de volver en inglés y portugués", () => {
+  it.each([
+    ["let me check the details and price — I'll confirm that with you right away.", true],
+    ["I'll send you the booking form and payment details right now.", true],
+    ["Deixa eu verificar a disponibilidade e te confirmo.", true],
+    ["Vou preparar o orçamento e te mando por aqui.", true],
+    ["Would you like me to check availability?", false],
+    ["The tour costs USD 59 per person.", false],
+  ])("%s → %s", async (text, expected) => {
+    const { promisesFollowUp } = await import("@/server/ai/output-guard");
+    expect(promisesFollowUp(text)).toBe(expected);
+  });
+});

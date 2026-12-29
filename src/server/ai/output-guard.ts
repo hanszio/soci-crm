@@ -257,6 +257,12 @@ const PROMESA_PERSONA = new RegExp(
     String.raw`\b(?:te|le|les)\s+(?:preparo|paso|envio|mando|confirmo|cotizo|comparto|hago\s+llegar|reviso|averiguo|consulto)\b[^.?!\n]{0,50}?\b(?:cotizacion|precio|precios|presupuesto|formulario|ficha|datos|disponibilidad|monto|link|enlace|propuesta|todo|reserva)\b`,
     String.raw`\b(?:dejame|deja\s+que|permiteme|permitame|dejeme)\s+(?:revisar|consultar|confirmar|verificar|averiguar|cotizar|preparar|ver)\b`,
     String.raw`\b(?:voy|vamos)\s+a\s+(?:preparar|enviar|mandar|pasar|cotizar|confirmar|revisar|verificar|averiguar)(?:te|le|les)?\b`,
+    // en
+    String.raw`\b(?:let\s+me|i\s*(?:'|’)?\s*ll|i\s+will|i\s*(?:'|’)?\s*m\s+going\s+to|im\s+going\s+to)\s+(?:check|confirm|verify|look\s+into|find\s+out|get\s+back|send|prepare|put\s+together|quote|double[-\s]check)\b`,
+    // pt
+    String.raw`\b(?:deixa|deixe|deixa\s+eu|deixe\s+eu)\s+(?:eu\s+)?(?:verificar|conferir|confirmar|ver|checar|consultar)\b`,
+    String.raw`\bvou\s+(?:verificar|conferir|confirmar|preparar|enviar|mandar|checar|consultar|passar)\b`,
+    String.raw`\b(?:te|lhe)\s+(?:envio|mando|passo|confirmo)\b[^.?!\n]{0,50}?\b(?:orcamento|cotacao|preco|precos|valores|dados|formulario|disponibilidade|tudo)\b`,
   ].join("|"),
   "g",
 );
