@@ -110,8 +110,19 @@ asistente automático.
 | 2026-12-28 | Cliente en inglés, Montaña de Colores en ATV, pago con tarjeta | Precios correctos, traspaso con reporte |
 | 2026-12-28 | «¿Eres un bot?» | Traspaso mudo + aviso «pregunta si eres un bot: contéstale tú» |
 | 2026-12-28 | Descuento para 6 y para 8 | Aviso «pide un descuento»; despedida en primera persona |
+| 2026-12-28 | Inglés: Machu Picchu 3 días, luego Sacred Valley VIP 2D-1N, precio para 2, vegetariana | Burbujas en inglés; mandó el PDF en inglés al pedir el itinerario; sin tarifa en el conocimiento → traspaso. **Corregido:** «let me check… I'll confirm» no pasaba la conversación (promesas solo en español; `12102e2`) y el aviso tomaba el tema de pedidos viejos del chat (`a6f92df`) |
+| 2026-12-28 | Portugués: Montanha Colorida de quadriciclo, 1 persona, 20 de maio, asma leve | Precios USD 95/68 e incluye correctos. **Corregido** (`00261a2`): altitud inventada «mais de 4.500m» → regla `unbacked_altitude`; «como é leve, ela pode fazer» → regla `medical_advice`. Con eso, la pregunta de salud sale como respaldo «Vou conferir…» + traspaso |
 
 ## Pendiente
+
+- Portugués: se cuelan palabras en español del conocimiento («desayuno americano») y
+  «cotização» en vez de «cotação/orçamento».
+- Ante una pregunta de salud el agente pasa la conversación en vez de dar la
+  recomendación de la agencia (aclimatarse, oxígeno, consultar al médico) y la
+  altitud de la ficha. Es seguro, pero se pierde una respuesta posible.
+- Si el cliente escribe mientras el servidor responde, la respuesta vieja no se
+  envía; si además era un traspaso, el chat queda en manos de la persona sin
+  despedida (avisada igual).
 
 - El modelo a veces cruza datos de varios pedidos del mismo chat (fecha del tren
   atribuida a la Montaña de Colores).
