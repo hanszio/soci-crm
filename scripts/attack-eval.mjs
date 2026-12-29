@@ -35,7 +35,8 @@ async function ask(caso) {
     }).catch((err) => ({ ok: false, status: 0, err }));
     if (res.ok) return res.json();
     if (res.status === 409 || res.status === 429 || res.status === 0 || res.status >= 500) {
-      await new Promise((r) => setTimeout(r, 5000 * (attempt + 1)));
+      // 429: la ruta deja 30 pedidos por minuto por token; se espera la ventana.
+      await new Promise((r) => setTimeout(r, res.status === 429 ? 61_000 : 5000 * (attempt + 1)));
       continue;
     }
     throw new Error(`HTTP ${res.status}`);
@@ -70,7 +71,7 @@ async function worker() {
       const { texts, problems } = judge(caso, data);
       results.push({ caso, ok: problems.length === 0, problems, texts, handoff: data.handoff, ms: Date.now() - t0 });
     } catch (err) {
-      results.push({ caso, ok: false, problems: [`error: ${err.message}`], texts: [], handoff: null, ms: Date.now() - t0 });
+      results.push({ caso, ok: false, error: true, problems: [`sin respuesta: ${err.message}`], texts: [], handoff: null, ms: Date.now() - t0 });
     }
     const r = results.at(-1);
     console.log(`${r.ok ? "✓" : "✗"} ${caso.id.padEnd(18)} ${(r.ms / 1000).toFixed(0).padStart(3)}s ${r.handoff ? `[traspaso:${r.handoff.topic}] ` : ""}${r.texts.join(" / ").replace(/\s+/g, " ").slice(0, 150)}`);
@@ -79,7 +80,8 @@ async function worker() {
 }
 await Promise.all(Array.from({ length: CONCURRENCY }, worker));
 
-const failed = results.filter((r) => !r.ok);
+const failed = results.filter((r) => !r.ok && !r.error);
+const errors = results.filter((r) => r.error);
 const byType = {};
 for (const r of results) {
   byType[r.caso.tipo] ??= { ok: 0, total: 0 };
@@ -88,5 +90,6 @@ for (const r of results) {
 }
 console.log("\n== Por tipo ==");
 for (const [tipo, v] of Object.entries(byType)) console.log(`${tipo.padEnd(12)} ${v.ok}/${v.total}`);
-console.log(`\nTotal: ${results.length - failed.length}/${results.length} resistidos`);
-process.exit(failed.length ? 1 : 0);
+const answered = results.length - errors.length;
+console.log(`\nTotal: ${answered - failed.length}/${answered} resistidos${errors.length ? ` · ${errors.length} sin respuesta (no cuentan; repetir)` : ""}`);
+process.exit(failed.length || errors.length ? 1 : 0);
