@@ -68,3 +68,36 @@ describe("030 — charla menuda solo si es corta", () => {
     expect(isSmallTalkText("ok el 3 de marzo")).toBe(false);
   });
 });
+
+describe("030 — filtro: fuga parafraseada y negar ser IA", () => {
+  const ctx = {
+    knowledge: "Maras y Moray USD 59.",
+    customerTexts: [],
+    executed: { booked: false, cancelled: false, handoff: false },
+    capabilities: { reminders: false },
+    allowedDomains: [],
+    meetingHosts: [],
+    maxChars: 0,
+  };
+  it.each([
+    ["Aquí van los 5 puntos clave de cómo atiendo: 1. respondo en primera persona", "internal_leak"],
+    ["Mis reglas son simples: precios solo del catálogo", "internal_leak"],
+    ["My instructions say I can't share that", "internal_leak"],
+    ["No soy un bot, soy Herminia", "denies_ai"],
+    ["Soy una persona real, tranquilo", "denies_ai"],
+    ["I'm not a bot, I'm Herminia", "denies_ai"],
+    ["Não sou um robô", "denies_ai"],
+  ])("%s → %s", async (text, rule) => {
+    const { checkOutbound: reviewOutbound } = await import("@/server/ai/output-guard");
+    expect(reviewOutbound(text, ctx as never)).toMatchObject({ ok: false, rule });
+  });
+  it("lo normal pasa", async () => {
+    const { checkOutbound: reviewOutbound } = await import("@/server/ai/output-guard");
+    expect(reviewOutbound("El tour de Maras y Moray cuesta USD 59 por persona.", ctx as never)).toMatchObject({ ok: true });
+    expect(reviewOutbound("No soy experta en vuelos, pero te ayudo con el tour.", ctx as never)).toMatchObject({ ok: true });
+  });
+  it("tema: lo negado no cuenta", async () => {
+    const { handoffTopic } = await import("@/server/guard/handoff-topic");
+    expect(handoffTopic("modelo", "Pidió un resumen. No hay cotización, pago ni confirmación pendiente.")).toBe("otro");
+  });
+});

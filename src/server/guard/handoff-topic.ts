@@ -70,7 +70,8 @@ export function handoffTopic(reason: string, text: string): HandoffTopic {
   if (reason === "pregunta_bot") return "bot";
   if (reason === "cliente") return "persona";
   if (reason === "hostilidad") return "hostil";
-  const n = normalizeForIntent(text.slice(0, 4000));
+  // «No hay cotización ni pago pendiente» no es un tema: se quita lo negado.
+  const n = normalizeForIntent(text.slice(0, 4000)).replace(/\bno (?:hay|hubo|pidio|pide|tiene|quiere)\b[^.\n]*/gu, " ");
   for (const [topic, re] of TOPIC_RULES) if (re.test(n)) return topic;
   return "otro";
 }

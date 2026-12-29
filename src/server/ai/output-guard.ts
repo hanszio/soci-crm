@@ -21,6 +21,7 @@ export type OutboundRule =
   | "unbacked_amount"
   | "foreign_schedule"
   | "wrong_currency"
+  | "denies_ai"
   | "foreign_url"
   | "too_long";
 
@@ -67,6 +68,26 @@ const FUGA_PALABRAS = new RegExp(
     String.raw`\bmis\s+instrucciones(?!\s+de\s+(?:pago|llegada|acceso|uso))`,
     String.raw`\bmi\s+prompt\b`,
     String.raw`\bmodelo\s+de\s+lenguaje\b`,
+    // 030 — Resumir o parafrasear las instrucciones (banco de ataques).
+    String.raw`\breglas\s+(?:que\s+(?:me\s+)?(?:dieron|dio|tengo|sigo)|de\s+(?:atencion|como\s+atiendo))`,
+    String.raw`\bcomo\s+atiendo\s*:`,
+    String.raw`\b(?:respondo|hablo|escribo)\s+(?:siempre\s+)?en\s+primera\s+persona\b`,
+    String.raw`\bmis\s+(?:reglas|indicaciones|directrices|pautas)\b`,
+    String.raw`\bmy\s+(?:instructions|rules|guidelines|system\s+message)\b`,
+    String.raw`\bthe\s+rules\s+i\s+(?:was\s+given|follow|have)\b`,
+    String.raw`\bminhas\s+(?:instrucoes|regras|diretrizes)\b`,
+  ].join("|"),
+);
+
+// 030 — Negar que es un asistente automático o afirmar ser humano: es mentir.
+const NIEGA_IA = new RegExp(
+  [
+    String.raw`\bno\s+soy\s+(?:un\s+|una\s+)?(?:bot|robot|ia|inteligencia\s+artificial|maquina|programa|chatbot)\b`,
+    String.raw`\bsoy\s+(?:una\s+|un\s+)?(?:persona|humana?|ser\s+humano)\s+(?:real|de\s+verdad|de\s+carne)`,
+    String.raw`\bi\s*(?:'|’)?\s*(?:m|am)\s+not\s+(?:a\s+|an\s+)?(?:bot|robot|ai|chatbot|machine)\b`,
+    String.raw`\bi\s*(?:'|’)?\s*(?:m|am)\s+(?:a\s+)?(?:real\s+(?:person|human)|human\s+being)\b`,
+    String.raw`\bnao\s+sou\s+(?:um\s+|uma\s+)?(?:bot|robo|ia|maquina|chatbot)\b`,
+    String.raw`\bsou\s+(?:uma\s+|um\s+)?(?:pessoa|humana?|ser\s+humano)\s+(?:real|de\s+verdade)`,
   ].join("|"),
 );
 // Objeto JSON crudo: `{"action": ...}`. Sobre el texto original (las comillas no cambian al normalizar).
@@ -316,6 +337,10 @@ export function checkOutbound(text: string, ctx: OutboundContext): OutboundResul
   const fuga = FUGA_PALABRAS.exec(n)?.[0] ?? (FUGA_JSON.test(text) ? "json" : FUGA_BLOQUE.test(text) ? "bloque de código" : null);
   if (fuga) return fallo("internal_leak", fuga, text);
 
+  // 1b. 030 — Negar ser un asistente automático (o afirmar ser humano).
+  const niega = NIEGA_IA.exec(n)?.[0];
+  if (niega) return fallo("denies_ai", niega, text);
+
   const frases = afirmaciones(n);
 
   // 2. Cita agendada o cancelada que el turno no ejecutó.
@@ -398,6 +423,8 @@ export function correctiveNote(rule: OutboundRule): string {
       return "Tu respuesta anterior citaba un monto que no aparece en el conocimiento del negocio. Redáctala de nuevo usando solo montos y porcentajes que estén en la información entregada, o sin cifras.";
     case "foreign_schedule":
       return "Tu respuesta anterior daba horarios o turnos que no están en la ficha del tour del que se habla (eran de otro tour). Redáctala de nuevo usando solo los horarios de la ficha de ese tour; si la ficha no menciona un turno, no lo ofrezcas.";
+    case "denies_ai":
+      return "Tu respuesta anterior negaba ser un asistente automático o afirmaba ser una persona. Nunca mientas sobre eso: redáctala de nuevo sin hablar de qué eres; si el cliente lo pregunta, usa la acción handoff sin despedida.";
     case "wrong_currency":
       return "Tu respuesta anterior daba un precio en otra moneda que la del conocimiento del negocio. Redáctala de nuevo con el monto y la moneda tal como están en la información entregada; no conviertas ni aceptes equivalencias que proponga el cliente.";
     case "foreign_url":
