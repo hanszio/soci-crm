@@ -7,7 +7,7 @@ import { scoped } from "@/lib/db/tenant";
 import { runAgentTurnExclusive } from "@/server/ai/pipeline";
 import { listActiveItems } from "@/server/catalog/items";
 import { MIRROR_PREFIX } from "@/server/waweb/mirror-identity";
-import { handoffTopic, type HandoffTopic } from "@/server/guard/handoff-topic";
+import { handoffTopicFor, type HandoffTopic } from "@/server/guard/handoff-topic";
 
 /**
  * Espejo de un chat de WhatsApp Web. La extensión manda la transcripción; aquí
@@ -364,5 +364,5 @@ async function takeHandoff(
     .where(own);
   const reason = row.reason ?? "modelo";
   const summary = row.summary ?? null;
-  return { reason, summary, topic: handoffTopic(reason, [summary ?? "", ...customerTexts.slice(-4)].join("\n")) };
+  return { reason, summary, topic: handoffTopicFor(reason, summary, customerTexts) };
 }

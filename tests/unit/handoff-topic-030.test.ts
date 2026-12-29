@@ -136,3 +136,13 @@ describe("030 — promesas de volver en inglés y portugués", () => {
     expect(promisesFollowUp(text)).toBe(expected);
   });
 });
+
+describe("030 — tema: manda lo último del cliente", () => {
+  it("un descuento viejo en el reporte no pisa la cotización de ahora", async () => {
+    const { handoffTopicFor } = await import("@/server/guard/handoff-topic");
+    const summary = "PEDIDO 1:\n- Maras y Moray, 6 personas, consulta descuento\nPEDIDO 2:\n- Sacred Valley VIP, 2 personas";
+    expect(handoffTopicFor("modelo", summary, ["nice thx", "so how much for both of us?"])).toBe("cotizacion");
+    expect(handoffTopicFor("modelo", summary, ["ok"])).toBe("descuento");
+    expect(handoffTopicFor("pregunta_bot", summary, ["how much?"])).toBe("bot");
+  });
+});

@@ -56,7 +56,10 @@ const TOPIC_RULES: readonly [HandoffTopic, RegExp][] = [
     "operaciones",
     /\b(?:comprobante|voucher|captura del (?:pago|deposito|yape)|ya (?:te |le |les )?(?:pague|pago|pagamos|deposite|deposito|depositamos|transferi|transfirio|transferimos|yapee|yapeo|hice el (?:pago|deposito|yape))|(?:dice|indica|afirma|asegura|menciona|reporta|informa) (?:que )?(?:ya )?(?:pago|deposito|transfirio|yapeo|haber pagado|haber depositado)|pago (?:realizado|hecho|por yape|por plin)|(?:realizo|hizo|envio|mando) el (?:pago|deposito|adelanto|yape)|(?:already|just) paid|i (?:have )?(?:paid|sent the (?:deposit|payment))|ja paguei|ja fiz o (?:pagamento|pix)|comprovante)\b/u,
   ],
-  ["cotizacion", /\b(?:cotiza|presupuesto|reserv|book|quote|orcamento|cotacao|formulario)\w*/u],
+  [
+    "cotizacion",
+    /\b(?:cotiza|presupuesto|reserv|book|quote|orcamento|cotacao|formulario|precio|price|pricing|preco)\w*|\b(?:cuanto (?:cuesta|sale|seria|es|cobran)|how much|quanto (?:custa|fica|e|sai))\b/u,
+  ],
   ["persona", /\b(?:hablar con|persona real|alguien real|talk to|speak to|falar com)\b/u],
   ["dato", /\b(?:confirm|revis|verific|averigu|check|disponibilidad|availability|disponibilidade)\w*/u],
 ];
@@ -70,8 +73,22 @@ export function handoffTopic(reason: string, text: string): HandoffTopic {
   if (reason === "pregunta_bot") return "bot";
   if (reason === "cliente") return "persona";
   if (reason === "hostilidad") return "hostil";
+  return topicOf(text) ?? "otro";
+}
+
+/**
+ * El tema de un traspaso en un chat con historia: manda lo último que dijo el
+ * cliente; el reporte (que acumula pedidos viejos) solo desempata.
+ */
+export function handoffTopicFor(reason: string, summary: string | null, customerTexts: string[]): HandoffTopic {
+  const fixed = handoffTopic(reason, "");
+  if (fixed !== "otro") return fixed;
+  return topicOf(customerTexts.slice(-3).join("\n")) ?? topicOf(summary ?? "") ?? "otro";
+}
+
+function topicOf(text: string): HandoffTopic | null {
   // «No hay cotización ni pago pendiente» no es un tema: se quita lo negado.
   const n = normalizeForIntent(text.slice(0, 4000)).replace(/\bno (?:hay|hubo|pidio|pide|tiene|quiere)\b[^.\n]*/gu, " ");
   for (const [topic, re] of TOPIC_RULES) if (re.test(n)) return topic;
-  return "otro";
+  return null;
 }

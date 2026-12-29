@@ -145,7 +145,12 @@
   function notifyHandoff(current, handoff) {
     const who = current.title || current.phone || "Un cliente";
     const what = HANDOFF_NOTICE[handoff.topic] ?? HANDOFF_NOTICE.otro;
-    const body = (handoff.summary || "").split("\n").find((line) => line.trim() && !/^el cliente pregunt/i.test(line)) ?? "";
+    // La primera línea con contenido: ni la nota del bot ni un título («PEDIDO 1:»).
+    const body =
+      (handoff.summary || "")
+        .split("\n")
+        .map((line) => line.replace(/^[-•*\s]+/, "").trim())
+        .find((line) => line.length > 15 && !/:$/.test(line) && !/^el cliente pregunt/i.test(line)) ?? "";
     ask({ type: "notify", title: `${who} ${what}`, body, topic: handoff.topic }).catch(() => {});
   }
 
