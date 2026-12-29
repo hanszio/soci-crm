@@ -18,6 +18,7 @@ import { splitChatBubbles } from "@/server/ai/bubbles";
 import { isWaWebMirror } from "@/server/waweb/mirror-identity";
 import { focusFicha } from "@/server/guard/schedule";
 import { asksIfBot } from "@/server/guard/handoff-topic";
+import { namesThirdParty } from "@/server/ai/output-guard";
 import type { ReplyKey } from "@/server/replies/keys";
 import { polishWording, wantsVoseo } from "@/server/ai/wording";
 import { getSendableItem, listActiveItems, readItemFile } from "@/server/catalog/items";
@@ -1015,6 +1016,11 @@ export async function runAgentTurn(conversationId: string): Promise<void> {
       return;
     }
     case "handoff": {
+      // 030 — En modo persona nadie más «te atiende»: la despedida que nombra al
+      // equipo o a un asesor se cambia por una en primera persona.
+      if (profile.humanPersona && action.farewell && namesThirdParty(action.farewell)) {
+        action = { ...action, farewell: say("revisar_persona") };
+      }
       if (action.farewell) {
         // 030 — En modo persona la despedida es una respuesta más: sale por partes.
         await deliverReply(conversation, action.farewell, { split: profile.humanPersona });

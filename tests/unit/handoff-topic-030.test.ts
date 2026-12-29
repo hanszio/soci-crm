@@ -108,3 +108,17 @@ describe("030 — operaciones con «te» y en tercera persona", () => {
     expect(handoffTopic("modelo", t)).toBe("operaciones");
   });
 });
+
+describe("030 — despedida en modo persona sin terceros", () => {
+  it.each([
+    ["Claro, te paso con el equipo para que te confirmen el descuento", true],
+    ["Un asesor te escribe en breve", true],
+    ["I'll connect you with our team", true],
+    ["A equipe vai te responder", true],
+    ["Déjame revisar el descuento para 6 y te confirmo por aquí", false],
+    ["Te preparo la cotización y te la paso por aquí", false],
+  ])("%s → %s", async (text, expected) => {
+    const { namesThirdParty } = await import("@/server/ai/output-guard");
+    expect(namesThirdParty(text)).toBe(expected);
+  });
+});

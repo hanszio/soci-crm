@@ -266,6 +266,24 @@ const PROMESA_PERSONA = new RegExp(
  * preparar o confirmar)? En modo persona eso es un traspaso: lo que sigue lo hace la misma
  * persona desde el sistema. Preguntas y ofrecimientos («¿te preparo la cotización?») no cuentan.
  */
+/**
+ * 030 — En modo persona la despedida del traspaso no nombra a otro que vaya a
+ * atender («te paso con el equipo», «un asesor te confirma»): quien sigue es la
+ * misma persona. Con esto, la despedida se cambia por una del banco.
+ */
+const TERCERO = new RegExp(
+  [
+    String.raw`\b(?:te|le|les)\s+(?:paso|comunico|transfiero|derivo|contacto)\s+con\b`,
+    String.raw`\b(?:el|un|una|nuestro|nuestra|del|al)\s+(?:equipo|asesor|asesora|agente|companer[oa]|area de reservas|area comercial)\b`,
+    String.raw`\b(?:te|le)\s+(?:confirmen|escriban|contacten|atiendan|llamen)\b`,
+    String.raw`\b(?:the|our|a|an)\s+(?:team|advisor|agent|colleague)\b|\bconnect you with\b`,
+    String.raw`\b(?:a|o|nossa|nosso|um|uma)\s+(?:equipe|consultor|consultora|atendente)\b`,
+  ].join("|")
+);
+export function namesThirdParty(text: string): boolean {
+  return TERCERO.test(norm(text));
+}
+
 export function promisesFollowUp(text: string): boolean {
   for (const f of afirmaciones(norm(text))) {
     if (primeraAfirmada(TRASPASO, f) ?? primeraAfirmada(ANUNCIO_EQUIPO, f) ?? contactoDelEquipo(f)) return true;

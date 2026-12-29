@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Soci para WhatsApp Web",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Atiende desde WhatsApp Web con el agente de tu marca en Soci.",
   "permissions": ["storage", "notifications"],
   "host_permissions": [
