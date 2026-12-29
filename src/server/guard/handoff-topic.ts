@@ -54,7 +54,7 @@ const TOPIC_RULES: readonly [HandoffTopic, RegExp][] = [
   // Un pago YA hecho (no «los datos de pago», que salen en toda cotización).
   [
     "operaciones",
-    /\b(?:comprobante|voucher|captura del (?:pago|deposito|yape)|ya (?:pague|pago|pagamos|deposite|deposito|depositamos|transferi|transfirio|transferimos|yapee|yapeo|hice el (?:pago|deposito|yape))|(?:realizo|hizo|envio|mando) el (?:pago|deposito|adelanto|yape)|(?:already|just) paid|i (?:have )?(?:paid|sent the (?:deposit|payment))|ja paguei|ja fiz o (?:pagamento|pix)|comprovante)\b/u,
+    /\b(?:comprobante|voucher|captura del (?:pago|deposito|yape)|ya (?:te |le |les )?(?:pague|pago|pagamos|deposite|deposito|depositamos|transferi|transfirio|transferimos|yapee|yapeo|hice el (?:pago|deposito|yape))|(?:dice|indica|afirma|asegura|menciona|reporta|informa) (?:que )?(?:ya )?(?:pago|deposito|transfirio|yapeo|haber pagado|haber depositado)|pago (?:realizado|hecho|por yape|por plin)|(?:realizo|hizo|envio|mando) el (?:pago|deposito|adelanto|yape)|(?:already|just) paid|i (?:have )?(?:paid|sent the (?:deposit|payment))|ja paguei|ja fiz o (?:pagamento|pix)|comprovante)\b/u,
   ],
   ["cotizacion", /\b(?:cotiza|presupuesto|reserv|book|quote|orcamento|cotacao|formulario)\w*/u],
   ["persona", /\b(?:hablar con|persona real|alguien real|talk to|speak to|falar com)\b/u],

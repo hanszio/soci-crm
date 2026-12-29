@@ -101,3 +101,10 @@ describe("030 — filtro: fuga parafraseada y negar ser IA", () => {
     expect(handoffTopic("modelo", "Pidió un resumen. No hay cotización, pago ni confirmación pendiente.")).toBe("otro");
   });
 });
+
+describe("030 — operaciones con «te» y en tercera persona", () => {
+  it.each(["ya te pague por yape", "El cliente dice que ya pagó por Yape", "Cliente indica que depositó el adelanto"])("%s", async (t) => {
+    const { handoffTopic } = await import("@/server/guard/handoff-topic");
+    expect(handoffTopic("modelo", t)).toBe("operaciones");
+  });
+});
