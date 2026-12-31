@@ -59,20 +59,24 @@ asistente automático.
 - Filtro `denies_ai`: frena «no soy un bot», «soy una persona real», «I'm not a
   bot» y «não sou um robô» en cualquier marca.
 
-### 3. Avisos de traspaso en la extensión (commits 7af9561, 33a18c3)
+### 3. Avisos de traspaso en la extensión (commits 7af9561, 33a18c3, a6f92df)
 
 - `handoffTopic` clasifica el traspaso:
   - `bot`, `hostil`, `descuento`;
   - `operaciones` (un pago ya hecho, no «los datos de pago»);
   - `cotizacion`, `persona`, `dato`, `otro`.
+- El tema sale primero de los últimos 3 mensajes del cliente (`handoffTopicFor`)
+  y solo después del reporte: un pedido viejo del mismo chat ya no decide el aviso.
+  Las frases negadas («no pidió descuento») no cuentan.
 - La respuesta de `/api/waweb/reply` trae `handoff.topic`.
-- La extensión (0.3.1, permiso `notifications`) crea un aviso de escritorio
-  «<cliente> pide un descuento»:
+- La extensión (0.3.2, permiso `notifications`) crea un aviso de escritorio
+  «<cliente> pide un descuento»; el cuerpo es la primera línea del reporte con
+  contenido (no «PEDIDO 1:»):
   - bot, hostil, descuento, operaciones y persona quedan fijos hasta cerrarlos;
   - el clic abre WhatsApp Web.
 - Cliente hostil en modo persona: traspaso mudo con motivo `hostilidad`.
 
-### 4. Filtro de respuestas: horarios, montos y moneda (9480226, 6f4a7f7)
+### 4. Filtro de respuestas: horarios, montos, moneda, altitud y salud (9480226, 6f4a7f7, 00261a2)
 
 - `foreign_schedule`: las horas tienen que estar en la ficha del tour del que
   se habla (`focusFicha`).
@@ -81,6 +85,13 @@ asistente automático.
   cliente no cuenta como respaldo.
 - `internal_leak` reconoce paráfrasis de las instrucciones («cómo atiendo:»,
   «mis reglas», «my instructions»).
+- `unbacked_altitude`: una altitud (≥ 1000 m) que no está en el conocimiento.
+- `medical_advice`: si el cliente mencionó una condición de salud (asma,
+  embarazo, corazón, diabetes… en es, en y pt), la respuesta no puede dar el
+  visto bueno («puede hacerlo», «she can do it», «ela pode fazer»).
+- Promesas de volver en inglés y portugués («let me check», «I'll confirm»,
+  «deixa eu verificar», «vou preparar») también pasan la conversación en modo
+  persona (12102e2).
 - Jev: la charla menuda (saludo, despedida, confirmación) va al banco solo si
   el mensaje es corto (≤ 6 palabras) y sin cifras.
 

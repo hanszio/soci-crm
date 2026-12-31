@@ -104,8 +104,9 @@ Con un chat abierto:
   - **Reporte (030).** La tarjeta «Te toca seguir a ti» trae lo acordado y lo
     que falta (servicio, fecha, personas, precio, pago). Tiene un botón
     «Copiar reporte».
-  - **Aviso de escritorio (030, extensión 0.3.1).** Cuando el automático pasa
-    un chat, sale un aviso con el tema:
+  - **Aviso de escritorio (030, extensión 0.3.2).** Cuando el automático pasa
+    un chat, sale un aviso con el tema. El tema sale de los últimos mensajes
+    del cliente antes que del reporte:
 
     | Tema | Aviso |
     |---|---|
