@@ -1,6 +1,6 @@
 # 028 — WhatsApp Web como canal de Soci, y file del cliente recurrente
 
-Estado: **borrador para aprobar** (2026-12-23). Pedido de Hans.
+Estado: **aprobado e implementado salvo la fase D**; en staging (2026-12-30). Pedido de Hans.
 
 ## Qué pidió Hans
 

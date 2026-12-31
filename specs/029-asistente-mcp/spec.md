@@ -1,6 +1,7 @@
 # 029 — Asistente personal por MCP
 
-**Estado (2026-12-24):** implementado en local, sin commit. Self-test 26/26.
+**Estado (2026-12-30):** commit `4b2eaf1`, desplegado en staging con `ASISTENTE_MCP=on`.
+La ruta responde 401 sin token. Self-test local 26/26. Falta la prueba con Hermes real.
 
 ## Objetivo
 
@@ -49,6 +50,13 @@ dueño y envía por la extensión, como se hizo a mano el 2026-12-24.
 
 ## Pendiente
 
-- Desplegar a staging con `ASISTENTE_MCP=on` y probar con Hermes real y la extensión
-  sobre el chat «Hans PRS».
-- Medir la redacción con el modelo real (local usa el mock).
+- Hecho: despliegue a staging con `ASISTENTE_MCP=on` (commit `4b2eaf1`).
+- Hans crea en staging el token «Hermes» con su cuenta de dueño y lo configura en
+  Hermes (Android, Mac y VPS).
+- Comprobar que la marca Vibe de staging tiene transporte `web`; con `api` el
+  asistente lee pero no envía.
+- Marcar en las fichas «Envío directo» (contactos de confianza) y «Familia
+  (privado)».
+- Prueba en vivo con Hermes y la extensión sobre el chat «Hans PRS».
+- Medir la redacción con el modelo real (Haiku 5.5; local usa el mock).
+- Producción solo con el OK de Hans.

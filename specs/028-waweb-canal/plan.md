@@ -63,11 +63,14 @@ Orden: primero el canal (A–E), luego los files (F–H). Cada fase cierra con s
 - Dos pestañas o dos computadoras: el arriendo de la cola evita dobles envíos; los puestos de licencia limitan tokens.
 - Datos de clientes al LLM para generar files: se tachan secretos antes y se usa el proveedor de Hans.
 
-## Estado (2026-12-24, local, sin commit)
+## Estado (2026-12-30)
+
+- En staging: commits `89e4d7e`, `a40f039`, `f39ab9b` y `2992825`. File del cliente generado en staging para 38/38 contactos; la empresa Vibe usa la llave de Anthropic de Hans con `claude-haiku-5-5`.
 
 - A, B, C, E2: hechos. `pnpm test:waweb-canal` 48/48; extensión 161/161.
 - E: `scripts/wa-import-respaldo.mjs` (tacha secretos, sin «Personal y familia», IA apagada, etiqueta de relación). Probado en local: 48 chats, 32 236 mensajes, 44 etiquetas; repetirlo no duplica. Tres números etiquetados no están en el respaldo.
 - F: `GET/PUT /api/contacts/:id/client-file` (+ `?download=1` en JSON); rechaza contraseñas y números de cuenta (422). Panel «File del cliente» en la ficha. Se quitó `trato` del file: lo da la etiqueta de relación.
 - G: lo genera el servidor (`POST /api/contacts/:id/client-file/generate`, solo dueño o admin) desde el historial ya en Soci, tachado otra vez; `scripts/client-files.mjs` lo corre por lote (`/api/contacts?relations=`). No pisa un file editado. Sin modelo real en local: degrada a 502 sin colgarse.
 - H: `renderClientFile` entra al prompt (empresa, resumen, trabajos, pendientes; nunca notas ni accesos).
-- Falta: D (interruptor por chat en la extensión, aviso «extensión desconectada»), correr E y G en staging, prueba en vivo con «Hans PRS», medir H con el modelo real.
+- Falta: D (interruptor por chat en la extensión conectado a `conversation.ai_enabled`, aviso «extensión desconectada»), prueba en vivo con «Hans PRS», medir H con el modelo real. La llave OpenRouter de staging no tiene créditos: las empresas sin llave propia quedan sin IA.
+- Producción solo con el OK de Hans.
